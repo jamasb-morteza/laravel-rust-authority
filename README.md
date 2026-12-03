@@ -43,8 +43,9 @@ authorization-state changes through RevisionStore::mutate. See the explicit
 consistency and threat model documents. Bigint and UUID identifiers, typed
 static bigint/boolean/UUID fields, mandatory constraints and bounded set
 membership are supported. Initial tenant-scoped RBAC and direct permissions
-are now implemented. Role hierarchy, ReBAC, resource-instance grants,
-delegation, field authorization and distributed cache remain planned. This is
+are now implemented, including bounded role hierarchy and initial ReBAC.
+Resource-instance grants, delegation, field authorization and distributed
+cache remain planned. This is
 still experimental and has no production security claim.
 
 ## Typed policy example
@@ -102,7 +103,7 @@ See the live UUID and typed DSL fixture in
 The second forward migration preserves all tenant revisions and converts the
 old BIGINT revision primary key into a type-tagged text key. The third forward
 migration creates tenant-scoped RBAC/direct-permission tables; the fourth adds
-the bounded role hierarchy and transitive closure. Stop older
+the bounded role hierarchy and transitive closure. Migration 000005 adds relationship tuples and userset closure. Stop older
 Authority application processes before migration; the old adapter is not
 compatible with the new column name. Run the native Laravel migration and
 rebuild with the new associated types. No data migration of business tables
@@ -185,3 +186,37 @@ predicate, not a per-request recursive traversal. Direct Deny and static Deny
 take precedence over all Allow paths. The row-only
 Rust evaluator returns Indeterminate for database-backed permission checks;
 use the versioned PostgreSQL query for persisted resources.
+
+## Relationship-based access (ReBAC)
+
+Opt in per ability with a validated static permission mapping:
+
+```rust
+let catalog = PermissionCatalog::<File>::new(vec![
+    Permission::new(Ability::View, "files.view").with_relation("viewer"),
+])?;
+let store = RelationshipStore::<File>::new();
+let team = ObjectRef::new(tenant, "team", 42_i64);
+let file = ObjectRef::resource(tenant, ResourceId::<File>::new(file_id));
+
+// After trusted host membership, object and administration checks:
+store.grant(tenant, RelationshipSubject::principal(principal), "member", team).await?;
+store.grant(tenant, RelationshipSubject::userset(team, "member"), "viewer", file).await?;
+
+// Provision the catalog using RbacStore and use VersionedPolicy::with_permissions.
+```
+
+A direct principal tuple or an explicit userset implication path can grant
+access to a specific object. The SQL compiler correlates the target object
+ID with the resource row (native bigint or UUID). Role/direct allows and
+static allows are alternative paths; direct/static denies, tenant boundary
+and required attributes/constraints still apply. Removing a userset edge
+rebuilds the closure, preserving alternative paths. All writes are revisioned.
+
+ObjectRef is a trusted host reference, not proof of existence or ownership.
+The host must verify both endpoints and the permitted relation semantics,
+authorize every mutation and ensure principal membership. Never expose the
+store directly to untrusted clients. Object IDs and namespaces must be stable;
+revoke associated tuples before reuse or deletion. The package does not yet
+provide a relation-type registry, automatic domain lifecycle hooks, arbitrary
+relationship expressions, relationship-specific denies, or expiring grants.

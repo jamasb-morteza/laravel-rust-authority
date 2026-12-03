@@ -42,3 +42,15 @@ closure rebuilding, exact depth-16 acceptance/depth-17 rejection, concurrent
 opposite-edge serialization, cross-tenant inheritance rejection, and stale
 scope invalidation after hierarchy mutations. Multi-process, stress, fuzz,
 and performance tests beyond this focused concurrency case remain open.
+
+## ReBAC integration
+
+The isolated PostgreSQL fixture also covers direct and multi-hop
+Team -> Workspace -> Folder -> File authorization, mixed bigint/UUID IDs,
+wrong relation, static/direct deny, NULL and mandatory-constraint rejection,
+tenant mismatch and tenant-scoped isolation, duplicate grants, diamond
+alternate paths, direct/indirect revocation, cycle rollback, depth-17
+rejection and concurrent opposite edges. UUID resource checks use native
+UUID column correlation. These checks are in the existing live integration
+test, not independent test binaries. Large graph, multi-process, and
+independent security review remain open.

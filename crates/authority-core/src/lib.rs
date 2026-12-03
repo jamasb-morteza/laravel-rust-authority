@@ -164,6 +164,10 @@ pub struct PermissionCheck {
     pub principal_key: String,
     pub resource_key: &'static str,
     pub permission_key: &'static str,
+    pub relation_key: Option<&'static str>,
+    pub resource_table: &'static str,
+    pub resource_id_field: &'static str,
+    pub resource_id_kind: Kind,
     pub effect: PermissionEffect,
 }
 /// Read-only access to the validated and context-bound relational representation.
@@ -419,6 +423,10 @@ impl<R: Resource> ValidatedPolicy<R> {
                 principal_key: ctx.principal().0.revision_key(),
                 resource_key: R::AUTHORITY_KEY,
                 permission_key,
+                relation_key: catalog.relation_for(ability),
+                resource_table: R::TABLE,
+                resource_id_field: R::ID_FIELD,
+                resource_id_kind: R::Id::KIND,
                 effect,
             };
             plan.allow = normalize_group(

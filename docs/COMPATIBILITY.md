@@ -23,3 +23,9 @@ Phase E API: `PermissionCatalog<R>` maps typed abilities to immutable keys;
 supports PostgreSQL and native correlated EXISTS.
 Direct/role permission checks require the versioned SQL path; row-only Rust
 evaluation reports Indeterminate for unresolved permission nodes.
+
+Migration 000005 requires PostgreSQL 15+ syntax (NULLS NOT DISTINCT) and is
+tested on PostgreSQL 18.7. RelationshipStore, ObjectRef and RelationshipSubject
+are exported by the Laravel facade. Permission::with_relation opts in;
+existing catalogs without a relation retain previous semantics. The
+complete policy version must change when relation mappings change.

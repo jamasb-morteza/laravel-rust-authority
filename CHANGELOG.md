@@ -19,3 +19,6 @@
   all role/permission mutations; UUID and bigint integration coverage.
 - Added bounded DAG role hierarchy with multiple inheritance, cycle/depth
   validation, transitive closure, and transactional edge/role removal.
+
+- Initial ReBAC: explicit direct/userset tuples, bounded DAG implication
+  closure, revisioned administration and native correlated SQL authorization.

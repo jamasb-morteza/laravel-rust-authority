@@ -92,5 +92,29 @@ bounded recursive CTEs, detects corrupt cycles and rejects paths over depth
 16. A committed edge change invalidates all older versioned scopes through
 the existing tenant revision fence.
 
-ReBAC, instance grants, delegation, expiration, separation of duties,
+Instance grants, delegation, expiration, separation of duties,
 conditional roles, audit trails, RLS and distributed invalidation remain open.
+
+## Initial ReBAC
+
+An ability may map to one static relation key. A principal tuple grants that
+relation on an object. A userset tuple maps membership of a source
+(type, ID, relation) to a target (type, ID, relation). Implications propagate
+transitively along explicit edges, not arbitrary business relationships.
+The graph is a DAG with at most 16 implication edges in a path (not counting
+the initial direct principal tuple). Mixed bigint and UUID object IDs are
+supported, using separate native columns and canonical type-tagged keys.
+
+The opt-in relationship predicate is another Allow path beneath the provisioned
+permission catalog entry. It does not override static/direct Deny, mandatory
+constraints, tenant equality, or required attributes. Row-only evaluation
+remains indeterminate for unresolved external predicates. All checks use
+the same native SQL scope; no per-resource graph traversal.
+
+Object references include tenant identifiers but do not certify actual domain
+ownership or existence. Host administrators must validate principal membership,
+both endpoints, allowed relation/type combinations and lifecycle changes.
+Do not reuse namespace/ID pairs without removing old tuples. This slice
+does not implement a declarative relationship schema or relation-specific
+Deny, unions/intersections of multiple relation keys, automatic cleanup,
+or expiring/delegated grants.

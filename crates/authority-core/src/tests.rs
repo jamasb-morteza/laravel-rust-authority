@@ -315,8 +315,11 @@ fn uuid_context_and_resource_id() {
 
 #[test]
 fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
-    let catalog =
-        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap();
+    let catalog = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_relation("viewer"),
+    ])
+    .unwrap();
+    assert_eq!(catalog.relation_for(Ability::View), Some("viewer"));
     assert_eq!(catalog.key_for(Ability::View), Some("files.view"));
     assert!(
         PermissionCatalog::<File>::new(vec![
@@ -335,6 +338,12 @@ fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
     assert!(
         PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files..view"),])
             .is_err()
+    );
+    assert!(
+        PermissionCatalog::<File>::new(vec![
+            Permission::new(Ability::View, "files.view").with_relation("Viewer"),
+        ])
+        .is_err()
     );
 
     let policy = ValidatedPolicy::new(vec![Rule {

@@ -5,9 +5,9 @@ BIGINT and UUID attributes. Resource identifiers must be unique and stable
 within the tenant. Native database schema must match trusted descriptors.
 The application continues to own users, tenant membership and business
 resources. The package now owns tenant-scoped roles, permission catalog
-entries, role assignments, role-permission links and direct principal
-permissions. Relationship tuples, resource grants, policy schemas and outbox
-remain planned. No duplicate domain tables required.
+entries, role assignments, role-permission links, direct principal
+permissions, and relationship tuples with derived closure. Resource grants,
+policy schemas and outbox remain planned. No duplicate domain tables required.
 
 ## Implemented PostgreSQL migrations
 Migration 000001 creates authority_tenant_revisions (tenant_id BIGINT PRIMARY
@@ -67,7 +67,19 @@ and rejects cycles or paths exceeding 16 before commit.
 
 Permission checks join assigned roles to their transitive descendants through
 the closure table in a correlated EXISTS subquery. No recursive CTE is needed
-on the resource authorization hot path. Relationship tuples, resource
-instance grants, delegation, expiry, separation of duties and audit history
-remain unimplemented. Upgrade requires migrations 000001 through 000004 in
+on the resource authorization hot path. Resource instance grants, delegation, expiry, separation of duties and audit history remain unimplemented. Upgrade requires migrations 000001 through 000004 in
 order; migration 000004 backfills self-closure rows for existing roles.
+
+Migration 000005 adds authority_relationship_tuples (direct principal or
+userset subject, relation, object) and authority_relationship_closure
+(source userset, target userset, min/max depth). Both reference tenant
+revisions. Native bigint/UUID columns have exactly-one checks and generated
+canonical keys; unique constraints use NULLS NOT DISTINCT. Indexes support
+target correlation and source lookup. Only userset implication edges enter
+closure; principal tuples are read authoritatively at query time.
+
+All graph changes use the tenant revision lock. Additions incrementally
+extend closure; removals rebuild it with cycle detection and bounded depth.
+There are no foreign keys into arbitrary host domain objects. Host code must
+validate object existence/tenant ownership and clean up tuples when deleting
+objects or principals. Closure tables assume package-managed writes.

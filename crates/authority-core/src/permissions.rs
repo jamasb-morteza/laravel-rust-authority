@@ -12,6 +12,17 @@ fn valid_resource_key(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn valid_relation_key(value: &str) -> bool {
+    if value.is_empty() || value.len() > 63 {
+        return false;
+    }
+    let mut bytes = value.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
 fn valid_permission_key(value: &str) -> bool {
     if value.is_empty() || value.len() > 128 {
         return false;
@@ -30,6 +41,7 @@ fn valid_permission_key(value: &str) -> bool {
 pub struct Permission<R: Resource> {
     ability: R::Ability,
     key: &'static str,
+    relation_key: Option<&'static str>,
 }
 impl<R: Resource> Copy for Permission<R> {}
 impl<R: Resource> Clone for Permission<R> {
@@ -39,8 +51,24 @@ impl<R: Resource> Clone for Permission<R> {
 }
 impl<R: Resource> Permission<R> {
     pub const fn new(ability: R::Ability, key: &'static str) -> Self {
-        Self { ability, key }
+        Self {
+            ability,
+            key,
+            relation_key: None,
+        }
     }
+
+    /// Also allow subjects that hold this relationship on the resource.
+    /// The relation name is static trusted policy configuration, never request input.
+    pub const fn with_relation(mut self, relation_key: &'static str) -> Self {
+        self.relation_key = Some(relation_key);
+        self
+    }
+
+    pub fn relation_key(&self) -> Option<&'static str> {
+        self.relation_key
+    }
+
     pub fn ability(&self) -> R::Ability {
         self.ability
     }
@@ -65,11 +93,24 @@ impl<R: Resource> Clone for PermissionCatalog<R> {
 }
 impl<R: Resource> PermissionCatalog<R> {
     pub fn new(entries: Vec<Permission<R>>) -> Result<Self, Error> {
-        if entries.len() > 256 || !valid_resource_key(R::AUTHORITY_KEY) {
+        if entries.len() > 256
+            || !valid_resource_key(R::AUTHORITY_KEY)
+            || (entries.iter().any(|entry| entry.relation_key.is_some())
+                && (R::AUTHORITY_KEY == "principal"
+                    || matches!(
+                        R::TABLE,
+                        "authority_permissions"
+                            | "authority_relationship_tuples"
+                            | "authority_relationship_closure"
+                    )))
+        {
             return Err(Error::InvalidSchema);
         }
         for (index, entry) in entries.iter().enumerate() {
             if !valid_permission_key(entry.key)
+                || entry
+                    .relation_key
+                    .is_some_and(|relation| !valid_relation_key(relation))
                 || entries[..index]
                     .iter()
                     .any(|previous| previous.key == entry.key || previous.ability == entry.ability)
@@ -93,5 +134,11 @@ impl<R: Resource> PermissionCatalog<R> {
             .iter()
             .find(|entry| entry.ability == ability)
             .map(|entry| entry.key)
+    }
+    pub fn relation_for(&self, ability: R::Ability) -> Option<&'static str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.ability == ability)
+            .and_then(|entry| entry.relation_key)
     }
 }

@@ -20,5 +20,13 @@ tenant-serialized graph mutations, cycle detection, a 16-edge depth limit,
 composite tenant foreign keys and a closure table rebuilt transactionally on
 edge/role removal. The authorization hot path does not recursively traverse
 the graph. Direct SQL writes outside RbacStore remain a privileged threat;
-the rebuild detects cycles/depth violations and fails closed. ReBAC tuples,
-delegation, expiration and distributed cache consistency are not implemented.
+the rebuild detects cycles/depth violations and fails closed. Delegation, expiration and distributed cache consistency are not implemented.
+
+ReBAC-specific threats include forged endpoint ownership, relation confusion,
+stale ID reuse, cross-tenant graph edges and corrupted derived closure.
+Mitigations include tenant-bound references, tenant-scoped SQL predicates,
+native typed IDs, static ability-to-relation mapping, DAG cycle/depth checks,
+revision-serialized mutations and atomic closure rebuilding. Actual domain
+existence, membership and relation semantics remain host responsibilities.
+Large-graph write amplification and graph capacity limits require further
+testing and design.

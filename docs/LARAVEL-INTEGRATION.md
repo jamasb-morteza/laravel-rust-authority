@@ -34,3 +34,10 @@ responsible for administrator authorization and target membership checks.
 Use `VersionedPolicy::with_permissions` to combine the catalog with static
 ABAC rules. Its correlated EXISTS checks execute in the same PostgreSQL
 resource query; direct Deny and static Deny override all Allow paths.
+
+ReBAC uses the same native query-builder EXISTS lowering and VersionedPolicy.
+Use Permission::with_relation, provision its catalog with RbacStore, and use
+RelationshipStore for trusted tenant-scoped tuple grant/revoke. The
+ObjectRef::resource constructor brands the target by its resource namespace.
+The host remains responsible for authorization of relationship administration
+and object/principal validation.

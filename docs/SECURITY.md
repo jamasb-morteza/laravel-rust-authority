@@ -43,7 +43,21 @@ traverse untrusted graphs at request time. Direct database writes that bypass
 RbacStore can still corrupt the graph; the bounded rebuild detects cycles and
 over-depth paths and fails the mutation closed.
 
-Relationship-based grants, resource-instance grants, delegation, expiry,
+Declarative relationship schemas, resource-instance grants, delegation, expiry,
 separation of duties, audit history, RLS, multi-process stress tests and
 independent security review remain outstanding. This implementation is not
 production ready.
+
+## ReBAC trust boundary
+
+ObjectRef carries a tenant and typed ID; mismatching endpoint tenants are
+rejected before writes. This is not a trusted attestation of membership or
+domain ownership. Host code must authorize relationship administration,
+verify principal membership, validate both endpoints and allowed relation
+semantics, reserve unique stable namespaces, and prevent stale-ID reuse.
+No declarative relation type registry or automatic lifecycle hook exists yet.
+The database tenant foreign key and query predicates isolate stored tuples;
+they cannot validate arbitrary host object tables. Direct SQL writes bypass
+closure invariants and are unsupported. All implication edits serialize
+through the revision lock. Closure rebuild may be expensive for large
+tenants; no production graph capacity or performance claim is made.

@@ -1,6 +1,7 @@
 use authority_core::*;
 use authority_laravel::{
-    Authority, AuthorityServiceProvider, RbacStore, RevisionStore, RoleId, VersionedPolicy, query,
+    Authority, AuthorityServiceProvider, ObjectRef, RbacStore, RelationshipStore,
+    RelationshipSubject, RevisionStore, RoleId, VersionedPolicy, query,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::{
@@ -216,6 +217,227 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     assert_eq!(bigint_revision, Some(2));
     Ok(())
 }
+async fn rebac_equivalence() -> laravel::Result<()> {
+    let conn = db::default_connection()?;
+    let tenant = TenantId(1_i64);
+    let other = TenantId(2_i64);
+    let actor = PrincipalId(901_i64);
+    let ctx = Context::from_verified_membership(tenant, actor);
+    let catalog = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_relation("viewer"),
+    ])
+    .unwrap();
+    let rbac = RbacStore::new(catalog.clone());
+    rbac.provision(tenant).await?;
+    let policy = VersionedPolicy::with_permissions(2, Ability::View, rules(), catalog, 8)?;
+    let store = RelationshipStore::<File>::new();
+    let user = RelationshipSubject::principal(actor);
+    let file = |id| ObjectRef::resource(tenant, ResourceId::<File>::new(id));
+    let team = ObjectRef::new(tenant, "team", 1_i64);
+    let workspace = ObjectRef::new(tenant, "workspace", Uuid::from_u128(22));
+    let folder = ObjectRef::new(tenant, "folder", 3_i64);
+    let alternate = ObjectRef::new(tenant, "folder", 4_i64);
+    let member = RelationshipSubject::userset(team, "member");
+    let editor = RelationshipSubject::userset(workspace, "editor");
+    let viewer = RelationshipSubject::userset(folder, "viewer");
+    let alternate_viewer = RelationshipSubject::userset(alternate, "viewer");
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    // Direct relationship, wrong relation, static deny, missing attribute.
+    store.grant(tenant, user, "viewer", file(1)).await?;
+    store.grant(tenant, user, "owner", file(4)).await?;
+    store.grant(tenant, user, "viewer", file(3)).await?;
+    store.grant(tenant, user, "viewer", file(5)).await?;
+    store.grant(tenant, user, "viewer", file(7)).await?;
+    store.grant(tenant, user, "viewer", file(2)).await?; // deliberately stale target reference
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    // Team -> Workspace -> Folder -> File. Mixed ID representations.
+    store.grant(tenant, user, "member", team).await?;
+    store.grant(tenant, member, "editor", workspace).await?;
+    store.grant(tenant, editor, "viewer", folder).await?;
+    store.grant(tenant, viewer, "viewer", file(9)).await?;
+    let old = policy.query(&ctx).await?;
+    assert_eq!(old.ids_after(None, 100).await?, vec![1, 9]);
+    assert!(old.contains(ResourceId::new(9)).await?);
+    assert_eq!(old.count().await?, 2);
+    // Repeat grant is idempotent in the graph.
+    store.grant(tenant, viewer, "viewer", file(9)).await?;
+    assert_eq!(old.count().await?, 0);
+    // Direct Deny overrides relationship grant.
+    rbac.deny_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    rbac.revoke_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    // Cross-tenant object and userset references rejected.
+    let foreign = ObjectRef::new(other, "team", 1_i64);
+    assert!(store.grant(tenant, user, "member", foreign).await.is_err());
+    assert!(
+        store
+            .grant(
+                tenant,
+                RelationshipSubject::userset(foreign, "member"),
+                "viewer",
+                file(9)
+            )
+            .await
+            .is_err()
+    );
+    // Same object namespace and IDs in another tenant do not convey access.
+    store.grant(other, user, "member", foreign).await?;
+    let other_ctx = Context::from_verified_membership(other, actor);
+    let other_catalog = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_relation("viewer"),
+    ])
+    .unwrap();
+    let other_policy =
+        VersionedPolicy::with_permissions(1, Ability::View, rules(), other_catalog, 8)?;
+    assert_eq!(other_policy.query(&other_ctx).await?.count().await?, 0);
+    // An actual same-named userset in tenant 2 must not authorize tenant 1.
+    let foreign_file = ObjectRef::resource(other, ResourceId::<File>::new(10));
+    let tenant_one_scope = policy.query(&ctx).await?;
+    store
+        .grant(
+            other,
+            RelationshipSubject::userset(foreign, "member"),
+            "viewer",
+            foreign_file,
+        )
+        .await?;
+    assert_eq!(
+        other_policy
+            .query(&other_ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![10]
+    );
+    assert_eq!(tenant_one_scope.ids_after(None, 100).await?, vec![1, 9]);
+    // Diamond preserves alternate path.
+    store.grant(tenant, editor, "viewer", alternate).await?;
+    store
+        .grant(tenant, alternate_viewer, "viewer", file(9))
+        .await?;
+    let before_cycle: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert!(
+        store
+            .grant(
+                tenant,
+                RelationshipSubject::userset(file(9), "viewer"),
+                "member",
+                team
+            )
+            .await
+            .is_err()
+    );
+    assert!(store.grant(tenant, member, "member", team).await.is_err());
+    let after_cycle: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert_eq!(before_cycle, after_cycle);
+    store.revoke(tenant, editor, "viewer", folder).await?;
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 9]
+    );
+    let before_revoke = policy.query(&ctx).await?;
+    store.revoke(tenant, editor, "viewer", alternate).await?;
+    assert_eq!(before_revoke.count().await?, 0);
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    store.revoke(tenant, user, "viewer", file(1)).await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    // Depth limit and concurrent opposite edges.
+    for n in 0..16_i64 {
+        store
+            .grant(
+                tenant,
+                RelationshipSubject::userset(ObjectRef::new(tenant, "depth_node", n), "member"),
+                "member",
+                ObjectRef::new(tenant, "depth_node", n + 1),
+            )
+            .await?;
+    }
+    assert!(
+        store
+            .grant(
+                tenant,
+                RelationshipSubject::userset(
+                    ObjectRef::new(tenant, "depth_node", 16_i64),
+                    "member"
+                ),
+                "member",
+                ObjectRef::new(tenant, "depth_node", 17_i64)
+            )
+            .await
+            .is_err()
+    );
+    let a = ObjectRef::new(tenant, "race_node", 1_i64);
+    let b = ObjectRef::new(tenant, "race_node", 2_i64);
+    let (ab, ba) = tokio::join!(
+        store.grant(
+            tenant,
+            RelationshipSubject::userset(a, "member"),
+            "member",
+            b
+        ),
+        store.grant(
+            tenant,
+            RelationshipSubject::userset(b, "member"),
+            "member",
+            a
+        ),
+    );
+    assert_ne!(ab.is_ok(), ba.is_ok());
+    // UUID target correlation and mandatory constraints.
+    let ut = TenantId(Uuid::from_u128(1));
+    let up = PrincipalId(Uuid::from_u128(900));
+    let uc = Context::from_verified_membership(ut, up);
+    let cat = PermissionCatalog::<UuidDeal>::new(vec![
+        Permission::new(Ability::View, "deals.view").with_relation("viewer"),
+    ])
+    .unwrap();
+    RbacStore::new(cat.clone()).provision(ut).await?;
+    let u_policy = VersionedPolicy::with_permissions(1, Ability::View, uuid_rbac_rules(), cat, 8)?;
+    let u_store = RelationshipStore::<UuidDeal>::new();
+    let group = ObjectRef::new(ut, "group", 9_i64);
+    let u_user = RelationshipSubject::principal(up);
+    let u_group = RelationshipSubject::userset(group, "member");
+    // Fixture id 10: owner present, positive amount, stage 1, unlocked.
+    let allowed = Uuid::from_u128(10);
+    let denied = Uuid::from_u128(1);
+    u_store.grant(ut, u_user, "member", group).await?;
+    for id in [allowed, denied] {
+        u_store
+            .grant(
+                ut,
+                u_group,
+                "viewer",
+                ObjectRef::resource(ut, ResourceId::<UuidDeal>::new(id)),
+            )
+            .await?;
+    }
+    assert_eq!(
+        u_policy.query(&uc).await?.ids_after(None, 100).await?,
+        vec![allowed]
+    );
+    let before_membership_revoke = u_policy.query(&uc).await?;
+    u_store.revoke(ut, u_user, "member", group).await?;
+    assert_eq!(before_membership_revoke.count().await?, 0);
+    assert_eq!(u_policy.query(&uc).await?.count().await?, 0);
+    Ok(())
+}
+
 async fn rbac_equivalence() -> laravel::Result<()> {
     let conn = db::default_connection()?;
     conn.query(
@@ -783,6 +1005,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         uuid_equivalence().await?;
         rbac_equivalence().await?;
+        rebac_equivalence().await?;
         Ok(())
     }).await
 }

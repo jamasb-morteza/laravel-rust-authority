@@ -1,7 +1,7 @@
 //! Native Laravel 0.1.5 query lowering.
 #![forbid(unsafe_code)]
 use authority_core::{
-    BoundOperand, Compare, Identifier, PermissionCheck, PermissionEffect, Plan, Predicate,
+    BoundOperand, Compare, Identifier, Kind, PermissionCheck, PermissionEffect, Plan, Predicate,
     Resource, ResourceId, Value,
 };
 use authority_relational::ReadScope;
@@ -11,8 +11,12 @@ use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
 mod rbac;
+mod relationships;
 mod revision;
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
+pub use relationships::{
+    MAX_RELATIONSHIP_DEPTH, ObjectRef, RelationshipStore, RelationshipSubject,
+};
 pub use revision::{RevisionStore, VersionedPolicy};
 
 /// Stateless native service entry point.
@@ -61,6 +65,65 @@ fn lower(p: &Predicate) -> Condition {
         Predicate::Permission(check) => permission_condition(check),
     }
 }
+fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condition {
+    let tenant_key = check.tenant_key.as_str();
+    let principal_key = check.principal_key.as_str();
+    let resource_key = check.resource_key;
+    let resource_id_column = format!("{}.{}", check.resource_table, check.resource_id_field);
+
+    let direct_object_id = match check.resource_id_kind {
+        Kind::Integer => {
+            col("authority_relationship_tuples.object_id_bigint").eq(col(&resource_id_column))
+        }
+        Kind::Uuid => {
+            col("authority_relationship_tuples.object_id_uuid").eq(col(&resource_id_column))
+        }
+        Kind::Boolean => expr(false).into(),
+    };
+    let direct = db::table("authority_relationship_tuples")
+        .filter(col("authority_relationship_tuples.tenant_key").eq(tenant_key))
+        .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
+        .filter(col("authority_relationship_tuples.subject_key").eq(principal_key))
+        .filter(col("authority_relationship_tuples.relation_key").eq(relation_key))
+        .filter(col("authority_relationship_tuples.object_type").eq(resource_key))
+        .filter(direct_object_id);
+
+    let inherited_subject = db::table("authority_relationship_tuples")
+        .filter(col("authority_relationship_tuples.tenant_key").eq(tenant_key))
+        .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
+        .filter(col("authority_relationship_tuples.subject_key").eq(principal_key))
+        .filter(
+            col("authority_relationship_tuples.relation_key")
+                .eq(col("authority_relationship_closure.source_relation")),
+        )
+        .filter(
+            col("authority_relationship_tuples.object_type")
+                .eq(col("authority_relationship_closure.source_type")),
+        )
+        .filter(
+            col("authority_relationship_tuples.object_key")
+                .eq(col("authority_relationship_closure.source_key")),
+        );
+
+    let inherited_target_id = match check.resource_id_kind {
+        Kind::Integer => {
+            col("authority_relationship_closure.target_id_bigint").eq(col(&resource_id_column))
+        }
+        Kind::Uuid => {
+            col("authority_relationship_closure.target_id_uuid").eq(col(&resource_id_column))
+        }
+        Kind::Boolean => expr(false).into(),
+    };
+    let inherited = db::table("authority_relationship_closure")
+        .filter(col("authority_relationship_closure.tenant_key").eq(tenant_key))
+        .filter(col("authority_relationship_closure.target_type").eq(resource_key))
+        .filter(col("authority_relationship_closure.target_relation").eq(relation_key))
+        .filter(inherited_target_id)
+        .filter(db::exists(inherited_subject));
+
+    db::exists(direct) | db::exists(inherited)
+}
+
 fn permission_condition(check: &PermissionCheck) -> Condition {
     let tenant_key = check.tenant_key.as_str();
     let principal_key = check.principal_key.as_str();
@@ -111,7 +174,11 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
                 .filter(db::exists(role_permission));
             let direct_allow =
                 direct.filter(col("authority_principal_permissions.effect").eq(1_i16));
-            db::exists(permission.filter(db::exists(direct_allow) | db::exists(role)))
+            let mut allow_paths = db::exists(direct_allow) | db::exists(role);
+            if let Some(relation_key) = check.relation_key {
+                allow_paths |= relationship_condition(check, relation_key);
+            }
+            db::exists(permission.filter(allow_paths))
         }
     }
 }
