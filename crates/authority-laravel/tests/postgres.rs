@@ -38,6 +38,8 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
             eligibility: EntityEligibility {
                 principal: true,
                 actor: true,
+                delegator: true,
+                delegation_recipient: true,
                 ..Default::default()
             },
         },
@@ -47,6 +49,8 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
             eligibility: EntityEligibility {
                 principal: true,
                 actor: true,
+                delegator: true,
+                delegation_recipient: true,
                 ..Default::default()
             },
         },
@@ -56,6 +60,8 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
             eligibility: EntityEligibility {
                 principal: true,
                 actor: true,
+                delegator: true,
+                delegation_recipient: true,
                 ..Default::default()
             },
         },
@@ -792,6 +798,610 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     assert_eq!(bigint_revision, Some(2));
     Ok(())
 }
+async fn guarded_fact_administration() -> laravel::Result<()> {
+    use authority_laravel::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let actor = principal(b, 9931_i64);
+    let target = principal(b, 9932_i64);
+    let ctx = verified_context(b, actor);
+    let target_ctx = verified_context(b, target);
+    let cat = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view")
+            .with_grants()
+            .with_relation("viewer"),
+    ])
+    .unwrap();
+    authority.rbac(cat.clone()).provision(b).await?;
+    let make_admin = |action| {
+        // Deliberately separate application-owned administrative policy.
+        let guard = authority.policy::<File>(
+            2,
+            Ability::Update,
+            vec![Rule::allow(
+                Ability::Update,
+                TypedField::<File, i64>::new("id")
+                    .eq(8)
+                    .and(!TypedField::<File, bool>::new("locked").eq(true)),
+            )],
+            4,
+        )?;
+        FactAdministration::new(guard, cat.clone(), action)
+    };
+    let read = authority.policy_with_permissions(2, Ability::View, rules(), cat.clone(), 4)?;
+    let allowed = async |_: &mut db::AnyTransaction<'_>,
+                         _: &AuthorizationContext,
+                         _: ResourceId<File>,
+                         _: &FactChange<File>| Ok(true);
+    let direct = FactChange::DirectPermission {
+        principal: target,
+        ability: Ability::View,
+        effect: Some(PermissionEffect::Allow),
+    };
+    let admin = make_admin(FactAdminAction::DirectAllow)?;
+    assert!(
+        admin
+            .change(&ctx, ResourceId::new(2), direct, allowed)
+            .await
+            .is_err()
+    );
+    let old = read.query(&target_ctx).await?;
+    assert!(
+        admin
+            .change(&ctx, ResourceId::new(8), direct, async |_, _, _, _| Ok(
+                false
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(old.count().await?, 0);
+    assert!(
+        admin
+            .change(
+                &ctx,
+                ResourceId::new(8),
+                FactChange::DirectPermission {
+                    principal: actor,
+                    ability: Ability::View,
+                    effect: Some(PermissionEffect::Allow)
+                },
+                allowed
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(
+                &ctx,
+                ResourceId::new(8),
+                FactChange::DirectPermission {
+                    principal: target,
+                    ability: Ability::View,
+                    effect: Some(PermissionEffect::Deny)
+                },
+                allowed
+            )
+            .await
+            .is_err()
+    );
+    admin
+        .change(&ctx, ResourceId::new(8), direct, allowed)
+        .await?;
+    assert!(
+        read.query(&target_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    make_admin(FactAdminAction::DirectRevoke)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::DirectPermission {
+                principal: target,
+                ability: Ability::View,
+                effect: None,
+            },
+            allowed,
+        )
+        .await?;
+    assert_eq!(read.query(&target_ctx).await?.count().await?, 0);
+    let tuple = FactChange::Relationship {
+        subject: RelationshipSubject::principal(target),
+        relation: "viewer",
+        object: resource::<File>(b, ResourceId::new(9)),
+        grant: true,
+    };
+    make_admin(FactAdminAction::RelationshipGrant)?
+        .change(&ctx, ResourceId::new(8), tuple, allowed)
+        .await?;
+    assert_eq!(
+        read.query(&target_ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    make_admin(FactAdminAction::RelationshipRevoke)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::Relationship {
+                subject: RelationshipSubject::principal(target),
+                relation: "viewer",
+                object: resource::<File>(b, ResourceId::new(9)),
+                grant: false,
+            },
+            allowed,
+        )
+        .await?;
+    assert_eq!(read.query(&target_ctx).await?.count().await?, 0);
+    let grant = make_admin(FactAdminAction::GrantAllow)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::IssueGrant {
+                target: ResourceId::new(9),
+                ability: Ability::View,
+                subject: RelationshipSubject::principal(target),
+                terms: GrantTerms::allow(),
+            },
+            allowed,
+        )
+        .await?;
+    let FactChangeResult::Issued(id) = grant else {
+        panic!("expected issued grant")
+    };
+    assert_eq!(
+        read.query(&target_ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    make_admin(FactAdminAction::GrantRevoke)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::RevokeGrant { id },
+            allowed,
+        )
+        .await?;
+    assert_eq!(read.query(&target_ctx).await?.count().await?, 0);
+    let role = authority
+        .rbac(cat.clone())
+        .create_role(b, "fact_admin_test")
+        .await?;
+    authority
+        .rbac(cat.clone())
+        .assign_role(b, target, role)
+        .await?;
+    make_admin(FactAdminAction::RolePermissionGrant)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::RolePermission {
+                role,
+                ability: Ability::View,
+                grant: true,
+            },
+            allowed,
+        )
+        .await?;
+    assert!(
+        read.query(&target_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    make_admin(FactAdminAction::RolePermissionRevoke)?
+        .change(
+            &ctx,
+            ResourceId::new(8),
+            FactChange::RolePermission {
+                role,
+                ability: Ability::View,
+                grant: false,
+            },
+            allowed,
+        )
+        .await?;
+    assert_eq!(read.query(&target_ctx).await?.count().await?, 0);
+    Ok(())
+}
+
+async fn delegation_equivalence() -> laravel::Result<()> {
+    use authority_laravel::{DelegationDepth, DelegationRequest, GrantId};
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let actor = principal(b, 9921_i64);
+    let recipient = entity(b, "contact", 9921_i64);
+    let third = principal(b, 9923_i64);
+    let ctx = verified_context(b, actor);
+    let recipient_ctx = verified_context(b, recipient);
+    let third_ctx = verified_context(b, third);
+    let cat = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_delegation(),
+    ])
+    .unwrap();
+    authority.rbac(cat.clone()).provision(b).await?;
+    let store = authority.grants(cat.clone());
+    let policy = authority.policy_with_permissions(2, Ability::View, rules(), cat.clone(), 8)?;
+    let end = db::default_connection()?
+        .query("SELECT statement_timestamp()+interval '10 minutes'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    let later = db::default_connection()?
+        .query("SELECT statement_timestamp()+interval '20 minutes'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    let depth = DelegationDepth::new(2).unwrap();
+    let leaf = DelegationDepth::new(0).unwrap();
+    let terms = GrantTerms {
+        expires_at: Some(end),
+        ..GrantTerms::allow()
+    };
+    let normal = store
+        .issue(
+            b,
+            ResourceId::new(9),
+            Ability::View,
+            RelationshipSubject::principal(actor),
+            terms,
+        )
+        .await?;
+    let request = |parent: GrantId, recipient, depth| DelegationRequest {
+        parent,
+        target: ResourceId::new(9),
+        recipient,
+        expires_at: end,
+        remaining: depth,
+    };
+    assert!(
+        policy
+            .delegate_grant(&ctx, request(normal, recipient, leaf), async |_, _, _| Ok(
+                true
+            ))
+            .await
+            .is_err()
+    );
+    let root = store
+        .issue_delegable(b, ResourceId::new(9), Ability::View, actor, terms, depth)
+        .await?;
+    assert!(
+        policy
+            .delegate_grant(&ctx, request(root, actor, leaf), async |_, _, _| Ok(true))
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(
+                &ctx,
+                request(root, principal(boundary(2_i64), 9923_i64), leaf),
+                async |_, _, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(&ctx, request(root, recipient, depth), async |_, _, _| Ok(
+                true
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(
+                &ctx,
+                DelegationRequest {
+                    expires_at: later,
+                    ..request(root, recipient, leaf)
+                },
+                async |_, _, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(
+                &ctx,
+                DelegationRequest {
+                    target: ResourceId::new(1),
+                    ..request(root, recipient, leaf)
+                },
+                async |_, _, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(&ctx, request(root, recipient, leaf), async |_, _, _| Ok(
+                false
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .delegate_grant(
+                &third_ctx,
+                request(root, recipient, leaf),
+                async |_, _, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    let child = policy
+        .delegate_grant(
+            &ctx,
+            request(root, recipient, DelegationDepth::new(1).unwrap()),
+            async |_, _, _| Ok(true),
+        )
+        .await?;
+    assert!(
+        policy
+            .query(&recipient_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    assert!(
+        policy
+            .delegate_grant(
+                &recipient_ctx,
+                request(child, actor, leaf),
+                async |_, _, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    let grandchild = policy
+        .delegate_grant(
+            &recipient_ctx,
+            request(child, third, leaf),
+            async |_, _, _| Ok(true),
+        )
+        .await?;
+    assert!(
+        policy
+            .query(&third_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    // Delegation opt-in is explicit. A principal-dependent mandatory
+    // restriction cannot safely be re-evaluated for all ancestors in the
+    // current shared IR; fail closed at policy construction.
+    let restricted = Rule::<File> {
+        ability: Ability::View,
+        effect: Effect::Deny,
+        when: Expr::Eq("owner_id", Operand::PrincipalOf("user", Kind::Integer)),
+    };
+    assert!(
+        authority
+            .policy_with_permissions(2, Ability::View, vec![restricted], cat.clone(), 4)
+            .is_err()
+    );
+    let ordinary = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_grants(),
+    ])
+    .unwrap();
+    let no_delegation =
+        authority.policy_with_permissions(2, Ability::View, rules(), ordinary, 4)?;
+    assert_eq!(no_delegation.query(&third_ctx).await?.count().await?, 0);
+    // Deny the root issuer: both descendants must stop authorizing reads.
+    let rbac = authority.rbac(cat.clone());
+    rbac.deny_direct_permission(b, actor, Ability::View).await?;
+    assert_eq!(policy.query(&recipient_ctx).await?.count().await?, 0);
+    assert_eq!(policy.query(&third_ctx).await?.count().await?, 0);
+    rbac.revoke_direct_permission(b, actor, Ability::View)
+        .await?;
+    assert!(
+        policy
+            .query(&third_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    // Active userset Deny against an ancestor, through an inherited userset.
+    let rel = authority.relationships();
+    let group = entity(b, "grant_team", 9921_i64);
+    let outer = entity(b, "grant_group", Uuid::from_u128(9921));
+    rel.grant(b, RelationshipSubject::principal(actor), "member", group)
+        .await?;
+    rel.grant(
+        b,
+        RelationshipSubject::userset(group, "member"),
+        "member",
+        outer,
+    )
+    .await?;
+    let deny = store
+        .issue(
+            b,
+            ResourceId::new(9),
+            Ability::View,
+            RelationshipSubject::userset(outer, "member"),
+            GrantTerms::deny(),
+        )
+        .await?;
+    assert_eq!(policy.query(&recipient_ctx).await?.count().await?, 0);
+    assert_eq!(policy.query(&third_ctx).await?.count().await?, 0);
+    store.revoke(b, deny).await?;
+    assert!(
+        policy
+            .query(&third_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+
+    let old = policy.query(&third_ctx).await?;
+    store.revoke(b, root).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(policy.query(&recipient_ctx).await?.count().await?, 0);
+    assert_eq!(policy.query(&third_ctx).await?.count().await?, 0);
+    assert!(store.revoke(b, grandchild).await.is_err());
+    assert!(
+        policy
+            .query(&ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    assert!(DelegationDepth::new(5).is_none());
+    // A different root remains independent, but deletion of an intermediate
+    // principal revokes its whole subtree, even if the ID is later reused.
+    let independent = store
+        .issue_delegable(b, ResourceId::new(9), Ability::View, actor, terms, depth)
+        .await?;
+    let intermediate = policy
+        .delegate_grant(
+            &ctx,
+            request(independent, recipient, DelegationDepth::new(1).unwrap()),
+            async |_, _, _| Ok(true),
+        )
+        .await?;
+    let descendant = policy
+        .delegate_grant(
+            &recipient_ctx,
+            request(intermediate, third, leaf),
+            async |_, _, _| Ok(true),
+        )
+        .await?;
+    authority
+        .revisions()
+        .remove_entity(recipient, async |_| Ok(()))
+        .await?;
+    assert_eq!(policy.query(&recipient_ctx).await?.count().await?, 0);
+    assert_eq!(policy.query(&third_ctx).await?.count().await?, 0);
+    assert!(store.revoke(b, descendant).await.is_err());
+    assert!(
+        policy
+            .query(&ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    store.revoke(b, independent).await?;
+    store.revoke(b, normal).await?;
+    Ok(())
+}
+
+async fn standalone_delegation_lifecycle() -> laravel::Result<()> {
+    use authority_laravel::{DelegationDepth, DelegationRequest};
+    let boundary =
+        BoundaryConfig::new("delegation_standalone", "primary", BoundaryMode::Standalone)
+            .unwrap()
+            .resolve(None)
+            .unwrap();
+    let authority = authority_for(boundary);
+    authority.revisions().initialize(boundary, 1).await?;
+    let catalog = PermissionCatalog::<StandaloneDocument>::new(vec![
+        Permission::new(Ability::View, "documents.view").with_delegation(),
+        Permission::new(Ability::Update, "documents.update").with_delegation(),
+    ])
+    .unwrap();
+    authority.rbac(catalog.clone()).provision(boundary).await?;
+    let root_actor = principal(boundary, Uuid::from_u128(12345));
+    let target = entity(boundary, "contact", 12345_i64);
+    let ctx = verified_context(boundary, root_actor);
+    let target_ctx = verified_context(boundary, target);
+    let store = authority.grants(catalog.clone());
+    let make_policy = |version, ability| {
+        authority.policy_with_permissions(
+            version,
+            ability,
+            vec![Rule::deny(
+                ability,
+                TypedField::<StandaloneDocument, bool>::new("locked").eq(true),
+            )],
+            catalog.clone(),
+            4,
+        )
+    };
+    let policy = make_policy(1, Ability::View)?;
+    let conn = db::default_connection()?;
+    let end = conn
+        .query("SELECT statement_timestamp()+interval '10 minutes'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    let root = store
+        .issue_delegable(
+            boundary,
+            ResourceId::new(1),
+            Ability::View,
+            root_actor,
+            GrantTerms {
+                expires_at: Some(end),
+                ..GrantTerms::allow()
+            },
+            DelegationDepth::new(1).unwrap(),
+        )
+        .await?;
+    let request = || DelegationRequest {
+        parent: root,
+        target: ResourceId::new(1),
+        recipient: target,
+        expires_at: end,
+        remaining: DelegationDepth::new(0).unwrap(),
+    };
+    assert!(
+        make_policy(1, Ability::Update)?
+            .delegate_grant(&ctx, request(), async |_, _, _| Ok(true))
+            .await
+            .is_err()
+    );
+    let short = conn
+        .query("SELECT statement_timestamp()+interval '3 seconds'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    policy
+        .delegate_grant(
+            &ctx,
+            DelegationRequest {
+                expires_at: short,
+                ..request()
+            },
+            async |_, _, _| Ok(true),
+        )
+        .await?;
+    let scope = policy.query(&target_ctx).await?;
+    assert!(scope.contains(ResourceId::new(1)).await?);
+    conn.query("SELECT pg_sleep(3.1)").select().await?;
+    assert_eq!(scope.count().await?, 0);
+    let child = policy
+        .delegate_grant(&ctx, request(), async |_, _, _| Ok(true))
+        .await?;
+    assert!(
+        policy
+            .query(&target_ctx)
+            .await?
+            .contains(ResourceId::new(1))
+            .await?
+    );
+    authority.revisions().publish(boundary, 2).await?;
+    assert!(policy.query(&target_ctx).await.is_err());
+    let next = make_policy(2, Ability::View)?;
+    assert_eq!(next.query(&target_ctx).await?.count().await?, 0);
+    assert!(next.query(&ctx).await?.contains(ResourceId::new(1)).await?);
+    assert!(store.revoke(boundary, child).await.is_err());
+    // New publication requires re-issuing delegated children, not roots.
+    next.delegate_grant(&ctx, request(), async |_, _, _| Ok(true))
+        .await?;
+    assert!(
+        next.query(&target_ctx)
+            .await?
+            .contains(ResourceId::new(1))
+            .await?
+    );
+    Ok(())
+}
+
 async fn grant_equivalence() -> laravel::Result<()> {
     use laravel::time::Timestamp;
     let conn = db::default_connection()?;
@@ -2722,6 +3332,9 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         administration_and_duties().await?;
         rebac_equivalence().await?;
         grant_equivalence().await?;
+        delegation_equivalence().await?;
+        standalone_delegation_lifecycle().await?;
+        guarded_fact_administration().await?;
         Ok(())
     }).await
 }

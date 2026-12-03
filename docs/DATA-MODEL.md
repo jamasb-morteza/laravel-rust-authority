@@ -20,7 +20,7 @@ tables, duplicated domain entity records, backfill or legacy path.
 | authority_role_administrators | Boundary + complete actor identity + exact role; mutually exclusive Manage/ManageWithApproval/Approve mode |
 | authority_relationship_tuples | Typed direct subject (relation NULL) or userset (relation non-NULL), registered typed object |
 | authority_relationship_closure | Bounded typed userset implication closure |
-| authority_resource_grants | Independent grant ID, boundary, permission, native resource ID, typed subject/userset, effect, validity and revocation |
+| authority_resource_grants | Independent grant ID, boundary, permission, native resource ID, typed subject/userset, effect, validity, revocation, optional parent/issuer and bounded delegation depth |
 
 Canonical IDs retain i64/uuid prefixes. Relationships store native bigint/UUID
 columns with generated canonical keys. Resource grants' native target kind
@@ -50,3 +50,11 @@ FKs; role deletion cascades them. Entity removal deletes that exact actor's
 capabilities along with assignments and other authorization facts. Assignment,
 hierarchy and conflict mutations use the same serialized revision contract.
 No package-owned approval workflow or audit store is introduced in this slice.
+
+
+Delegation parent references are boundary/permission-qualified, with immutable
+parent ID ordering and depth constraints (maximum four edges). Issuer uses
+registered alias and canonical typed key. The same native resource scope,
+expiry attenuation and full active chain are verified by the store and
+read predicate. Revocation and entity cleanup cascade to descendants.
+Policy publication revokes delegated children; root grants remain.

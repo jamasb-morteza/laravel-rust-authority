@@ -43,6 +43,7 @@ pub struct Permission<R: Resource> {
     key: &'static str,
     relation_key: Option<&'static str>,
     grants: bool,
+    delegation: bool,
 }
 impl<R: Resource> Copy for Permission<R> {}
 impl<R: Resource> Clone for Permission<R> {
@@ -57,6 +58,7 @@ impl<R: Resource> Permission<R> {
             key,
             relation_key: None,
             grants: false,
+            delegation: false,
         }
     }
 
@@ -70,6 +72,15 @@ impl<R: Resource> Permission<R> {
     /// Enable object-specific Allow/Deny grants for this ability.
     pub const fn with_grants(mut self) -> Self {
         self.grants = true;
+        self
+    }
+
+    /// Enable bounded delegation for this ability (also enables grants).
+    /// Mandatory and Deny predicates must be principal-independent so they
+    /// apply identically to every ancestor of a delegated grant.
+    pub const fn with_delegation(mut self) -> Self {
+        self.grants = true;
+        self.delegation = true;
         self
     }
 
@@ -141,6 +152,11 @@ impl<R: Resource> PermissionCatalog<R> {
         self.entries
             .iter()
             .any(|entry| entry.ability == ability && entry.grants)
+    }
+    pub fn delegation_for(&self, ability: R::Ability) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.ability == ability && entry.delegation)
     }
     pub fn relation_for(&self, ability: R::Ability) -> Option<&'static str> {
         self.entries

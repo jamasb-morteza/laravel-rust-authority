@@ -198,6 +198,7 @@ pub struct PermissionCheck {
     pub permission_key: &'static str,
     pub relation_key: Option<&'static str>,
     pub grants: bool,
+    pub delegation: bool,
     pub resource_table: &'static str,
     pub resource_id_field: &'static str,
     pub resource_id_kind: Kind,
@@ -613,6 +614,25 @@ impl<R: Resource> ValidatedPolicy<R> {
             },
         ))
     }
+    /// Delegated access requires every ancestor's mandatory static and deny
+    /// predicates to hold. The current relational representation can prove
+    /// this for principal-independent restrictions on the same row only.
+    /// Reject unsupported configurations rather than silently weaken them.
+    pub fn validate_delegation(
+        &self,
+        ability: R::Ability,
+        catalog: &PermissionCatalog<R>,
+    ) -> Result<(), Error> {
+        if catalog.delegation_for(ability)
+            && self.rules.iter().any(|r| {
+                r.ability == ability && r.effect != Effect::Allow && principal_sensitive(&r.when)
+            })
+        {
+            return Err(Error::InvalidExpression);
+        }
+        Ok(())
+    }
+
     /// Bind static ABAC rules and tenant-scoped direct/RBAC permissions into
     /// the same normalized predicate. The row evaluator reports Indeterminate
     /// for database-backed permission nodes; PostgreSQL resolves them.
@@ -622,6 +642,7 @@ impl<R: Resource> ValidatedPolicy<R> {
         ability: R::Ability,
         catalog: &PermissionCatalog<R>,
     ) -> Result<Plan<R>, Error> {
+        self.validate_delegation(ability, catalog)?;
         let mut plan = self.bind_authorization(ctx, ability)?;
         if let Some(permission_key) = catalog.key_for(ability) {
             plan.requires_permission_state = true;
@@ -633,6 +654,7 @@ impl<R: Resource> ValidatedPolicy<R> {
                 permission_key,
                 relation_key: catalog.relation_for(ability),
                 grants: catalog.grants_for(ability),
+                delegation: catalog.delegation_for(ability),
                 resource_table: R::TABLE,
                 resource_id_field: R::ID_FIELD,
                 resource_id_kind: R::Id::KIND,
@@ -655,6 +677,18 @@ impl<R: Resource> ValidatedPolicy<R> {
             plan.rebuild_predicate();
         }
         Ok(plan)
+    }
+}
+
+fn principal_sensitive(expr: &Expr) -> bool {
+    match expr {
+        Expr::Eq(_, operand)
+        | Expr::Compare(_, _, operand)
+        | Expr::TypedCompare(_, _, _, operand) => matches!(operand, Operand::PrincipalOf(..)),
+        Expr::MorphPrincipal { .. } | Expr::IdentityPrincipal { .. } => true,
+        Expr::All(children) | Expr::Any(children) => children.iter().any(principal_sensitive),
+        Expr::Not(child) => principal_sensitive(child),
+        Expr::Constant(_) | Expr::In(..) | Expr::IdentityEquals { .. } => false,
     }
 }
 

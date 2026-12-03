@@ -42,3 +42,11 @@ permission plans. Decisions/scopes do not prove later mutation rights.
 Host must verify identity, membership, resource ownership/lifecycle and admin
 authorization. Custom scope, mutation/transition proofs, delegated grants,
 dynamic schemas and field-level policies remain future work.
+
+
+Delegation is opt-in per ability and direct finite root grant. Descendants
+require current valid ancestor grants and no direct or resource-grant Deny
+against any ancestor. Principal-independent static Deny/Require apply to
+the same resource; unsupported principal-sensitive mandatory restrictions
+reject configuration. Revocation cascades; expiration is live and a Deny
+may temporarily suspend descendants. See DELEGATION.md for lifecycle rules.

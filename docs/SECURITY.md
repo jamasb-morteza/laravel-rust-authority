@@ -64,3 +64,14 @@ Static role exclusions apply to full effective role sets including closure
 and are transactionally enforced on assignment, edge addition and exclusion
 creation. No global numeric privilege rank or implicit administrator
 override. See ADMINISTRATION.md for scope and outstanding security gates.
+
+
+FactAdministration is a guarded typed command interface with separate
+administrative policy, exact action and same-transaction verifier. Host
+must prove actual administrative target scope and contextual attenuation,
+indirect self-escalation and approval; this is not a general administrative
+authority comparison. Delegation is bounded and explicitly enabled, checks
+current issuer access and full active chain including ancestor Deny, and
+requires principal-independent mandatory/deny static rules. Host lifecycle
+and real identity independence remain trusted contracts. No bearer tokens
+or one-time/usage-limited grants. See DELEGATION.md and ADMINISTRATION.md.

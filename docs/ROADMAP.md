@@ -31,8 +31,8 @@ release; never reset a host database automatically.
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
-| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions and independent role approval | Rich policy expressions, declarative relation schema, delegated grants E08, general action/cardinality SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role assignment administration | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
+| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general action/cardinality SoD E10 |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation and monotonic policy version | Inspector/simulation, impact, audit/events/metrics/UI |
@@ -138,3 +138,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - See docs/ADMINISTRATION.md for semantics, trust boundary, and remaining
   gates. Next: broader protected administration and verified context/lifecycle;
   delegation must not bypass the same authority and revalidation rules.
+
+## Guarded facts and bounded delegation (2026-12-04)
+
+- AUTH-F10: extended guarded administrative commands to direct/role
+  permissions, relationships and ordinary resource grants using separate
+  versioned administrative policies and shared transactional repository
+  internals. Exact command/target, self-change and held-role protection;
+  host verifier still responsible for contextual attenuation, indirect
+  escalation, real identity and approval. Role definitions/schema publication
+  and generalized comparison remain pending.
+- AUTH-E08: implemented bounded direct Allow delegation (1..4 edges),
+  opt-in ability and parent, native same-resource/permission/boundary scope,
+  finite attenuated lifetime, typed issuer/recipient eligibility, current
+  resource authorization and complete live ancestor validity including
+  direct and userset Deny. Principal-sensitive Deny/Require configurations
+  rejected. Revocation and entity deletion cascade; publication revokes
+  descendants. No bearer/usage-limited/conditional/userset delegation.
+- AUTH-E09: extended temporal and revision behavior to descendants.
+  Independent grant paths remain separate; deny suspension can recover
+  after deny removal, explicit revocation cannot.
+- Next: durable audit and dynamic SoD, verified host identity lifecycle,
+  dynamic policy schemas and organizational/target scopes. See DELEGATION.md
+  and ADMINISTRATION.md for current semantics and limitations.

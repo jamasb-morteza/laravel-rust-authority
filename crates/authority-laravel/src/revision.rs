@@ -120,13 +120,20 @@ impl RevisionStore {
                 AND ((subject_type={entity_type} AND subject_key={entity_key})
                     OR (object_type={entity_type} AND object_key={entity_key}))").statement().await?;
             crate::relationships::rebuild_relationship_closure(tx,&boundary_key).await?;
-            db::query!(tx,"UPDATE authority_resource_grants g SET revoked_at=statement_timestamp()
-                WHERE g.boundary_key={boundary_key} AND g.revoked_at IS NULL
+            db::query!(tx,"WITH RECURSIVE affected(id) AS (
+                SELECT g.id FROM authority_resource_grants g
+                WHERE g.boundary_key={boundary_key}
                 AND ((g.subject_type={entity_type} AND g.subject_key={entity_key}) OR
                     (g.object_id_bigint IS NOT DISTINCT FROM {id_bigint}
                      AND g.object_id_uuid IS NOT DISTINCT FROM {id_uuid}
                      AND EXISTS (SELECT 1 FROM authority_permissions p WHERE p.boundary_key=g.boundary_key
-                        AND p.id=g.permission_id AND p.resource_key={entity_type})))").statement().await?;
+                        AND p.id=g.permission_id AND p.resource_key={entity_type})))
+                UNION
+                SELECT g.id FROM authority_resource_grants g JOIN affected a ON g.parent_grant_id=a.id
+                WHERE g.boundary_key={boundary_key}
+            ) UPDATE authority_resource_grants g SET revoked_at=statement_timestamp()
+              WHERE g.boundary_key={boundary_key} AND g.revoked_at IS NULL
+                AND g.id IN (SELECT id FROM affected)").statement().await?;
             delete_domain_entity(tx).await
         }).await
     }
@@ -154,6 +161,8 @@ impl RevisionStore {
             if published != Some(version) {
                 return Err(abort_with(409, "Policy version conflict"));
             }
+            db::query!(tx,"UPDATE authority_resource_grants SET revoked_at=statement_timestamp()
+                WHERE boundary_key={boundary_key} AND parent_grant_id IS NOT NULL AND revoked_at IS NULL").statement().await?;
             Ok(())
         })
         .await
@@ -224,6 +233,11 @@ impl<R: Resource> VersionedPolicy<R> {
         authority.validate_resource::<R>()?;
         let policy = ValidatedPolicy::new(rules)
             .map_err(|_| abort_with(500, "Invalid authorization policy"))?;
+        if let Some(catalog) = &permissions {
+            policy
+                .validate_delegation(ability, catalog)
+                .map_err(|_| abort_with(422, "Unsupported delegation policy restrictions"))?;
+        }
         Ok(Self {
             authority,
             version,
@@ -237,6 +251,9 @@ impl<R: Resource> VersionedPolicy<R> {
 
     pub(crate) fn authority(&self) -> &Authority {
         &self.authority
+    }
+    pub(crate) fn permission_catalog(&self) -> Option<&PermissionCatalog<R>> {
+        self.permissions.as_ref()
     }
     pub(crate) fn ability(&self) -> R::Ability {
         self.ability
@@ -335,11 +352,40 @@ impl<R: Resource> VersionedPolicy<R> {
     }
 }
 
+/// Shared administrative and delegation transaction contract.
+pub(crate) async fn current_revision(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    version: i64,
+) -> laravel::Result<i64> {
+    let isolation = tx
+        .query("SHOW transaction_isolation")
+        .scalar::<String>()
+        .await?;
+    if tx.level() != 1 || isolation.as_deref() != Some("read committed") {
+        return Err(abort_with(
+            409,
+            "Authorization requires a root READ COMMITTED transaction",
+        ));
+    }
+    let key = boundary.key();
+    db::query!(
+        tx,
+        "SELECT revision FROM authority_boundaries
+        WHERE boundary_key={key} AND policy_version={version}"
+    )
+    .scalar::<i64>()
+    .await?
+    .ok_or_else(|| abort_with(503, "Authorization policy version unavailable"))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Eligibility {
     Any,
     Principal,
     Actor,
+    Delegator,
+    DelegationRecipient,
     RelationshipNode,
     Object,
 }
@@ -359,8 +405,16 @@ pub(crate) async fn require_identity(
         IdKind::BigInt => 1_i16,
         IdKind::Uuid => 2_i16,
     };
-    let principal = matches!(position, Eligibility::Principal | Eligibility::Actor);
-    let actor = matches!(position, Eligibility::Actor);
+    let principal = matches!(
+        position,
+        Eligibility::Principal
+            | Eligibility::Actor
+            | Eligibility::Delegator
+            | Eligibility::DelegationRecipient
+    );
+    let actor = matches!(position, Eligibility::Actor | Eligibility::Delegator);
+    let delegator = matches!(position, Eligibility::Delegator);
+    let recipient = matches!(position, Eligibility::DelegationRecipient);
     let node = matches!(position, Eligibility::RelationshipNode);
     let object = matches!(position, Eligibility::Object);
     let allowed = db::query!(
@@ -369,6 +423,8 @@ pub(crate) async fn require_identity(
         WHERE boundary_key={boundary_key} AND entity_type={entity_type} AND id_kind={kind}
         AND (NOT {principal} OR principal)
         AND (NOT {actor} OR actor)
+        AND (NOT {delegator} OR delegator)
+        AND (NOT {recipient} OR delegation_recipient)
         AND (NOT {node} OR relationship_node)
         AND (NOT {object} OR resource OR relationship_node))"
     )

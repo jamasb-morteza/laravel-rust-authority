@@ -61,3 +61,17 @@ assignments on exclusion creation, conflict removal, reversed order,
 cross-boundary/self pair rejection, concurrent conflicting assignments
 and preservation of revision fence on failure. No large-scale graph
 or independent review claim.
+
+
+## Guarded facts and delegation tests
+
+PostgreSQL public interfaces: action mismatch, denied target/host verification,
+self-targeted direct change, grant/revoke direct/role permissions, direct
+relationship and ordinary grant issue/revoke. Delegation: explicit opt-in,
+non-delegable root rejection, scope/issuer/expiry/depth attenuation, ancestor
+recipient rejection, host refusal, cross-tenant recipient, child/grandchild,
+current ancestor direct and inherited userset Deny, unsupported static
+restrictions, cascade revocation and revision fences, intermediate entity
+deletion, standalone UUID actor and bigint recipient, different ability,
+live expiry and publication revocation. Large graph stress and independent
+security review remain pending.

@@ -11,6 +11,7 @@ use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
 mod administration;
+mod fact_administration;
 mod fields;
 mod grants;
 mod mutation;
@@ -18,8 +19,9 @@ mod rbac;
 mod relationships;
 mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
+pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
-pub use grants::{GrantId, GrantStore, GrantTerms};
+pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
 pub use mutation::{MutationPatch, MutationPolicy};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
@@ -399,7 +401,15 @@ fn grant_condition(connection: &db::AnyConnection, check: &PermissionCheck) -> C
                     | col("authority_resource_grants.expires_at")
                         .gt(db::raw!("statement_timestamp()")),
             )
-            .filter(direct | db::exists(direct_userset) | db::exists(inherited)),
+            .filter(direct | db::exists(direct_userset) | db::exists(inherited))
+            .filter(
+                if check.delegation && check.effect == PermissionEffect::Allow {
+                    col("authority_resource_grants.parent_grant_id").is_null()
+                        | grants::valid_delegation_chain()
+                } else {
+                    col("authority_resource_grants.parent_grant_id").is_null()
+                },
+            ),
     )
 }
 

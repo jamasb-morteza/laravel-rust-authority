@@ -23,3 +23,8 @@
   authority, held-role/direct-deny checks and independent approval modes.
 - Transactional static role exclusions including inherited roles and
   concurrent assignment races; no separate compatibility schema.
+
+- Guarded direct/role permission, relationship and ordinary grant changes
+  through separate administrative policies and shared repository internals.
+- Opt-in finite direct grant delegation with four-edge depth bound, exact
+  scope/time attenuation, live ancestor Deny and cascade revocation.

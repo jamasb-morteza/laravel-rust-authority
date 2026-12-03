@@ -643,65 +643,28 @@ impl<R: Resource> RbacStore<R> {
 
     pub async fn grant_role_permission(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
-        let permission_key = self
-            .catalog
-            .key_for(ability)
-            .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let boundary_key = tenant.key();
-        let resource_key = self.catalog.resource_key();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_role(tx, &boundary_key, role).await?;
-                let permission_id =
-                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
-                let role_id = role.get();
-                db::query!(
-                    tx,
-                    "INSERT INTO authority_role_permissions (boundary_key, role_id, permission_id)
-                 VALUES ({boundary_key}, {role_id}, {permission_id})
-                 ON CONFLICT DO NOTHING"
-                )
-                .insert()
-                .await?;
-                Ok(())
+            .mutate(boundary, async |tx| {
+                change_role_permission(tx, boundary, &self.catalog, role, ability, true).await
             })
             .await
     }
 
     pub async fn revoke_role_permission(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
-        let permission_key = self
-            .catalog
-            .key_for(ability)
-            .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let boundary_key = tenant.key();
-        let resource_key = self.catalog.resource_key();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_role(tx, &boundary_key, role).await?;
-                let permission_id =
-                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
-                let role_id = role.get();
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_role_permissions
-                 WHERE boundary_key = {boundary_key}
-                   AND role_id = {role_id}
-                   AND permission_id = {permission_id}"
-                )
-                .statement()
-                .await?;
-                Ok(())
+            .mutate(boundary, async |tx| {
+                change_role_permission(tx, boundary, &self.catalog, role, ability, false).await
             })
             .await
     }
@@ -728,73 +691,38 @@ impl<R: Resource> RbacStore<R> {
 
     async fn set_direct_permission(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         principal: EntityIdentity,
         ability: R::Ability,
         effect: PermissionEffect,
     ) -> laravel::Result<()> {
-        let permission_key = self
-            .catalog
-            .key_for(ability)
-            .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let boundary_key = tenant.key();
-        let principal_key = principal.id().key();
-        let principal_type = principal.entity_type();
-        let resource_key = self.catalog.resource_key();
-        let effect: i16 = match effect {
-            PermissionEffect::Allow => 1,
-            PermissionEffect::Deny => 2,
-        };
-        self.authority.revisions().mutate(tenant, async |tx| {
-            require_identity(tx, tenant, principal, Eligibility::Principal).await?;
-            let permission_id =
-                permission_id(tx, &boundary_key, resource_key, permission_key).await?;
-            db::query!(
-                tx,
-                "INSERT INTO authority_principal_permissions
-                    (boundary_key, principal_type, principal_key, permission_id, effect)
-                 VALUES ({boundary_key}, {principal_type}, {principal_key}, {permission_id}, {effect})
-                 ON CONFLICT (boundary_key, principal_type, principal_key, permission_id)
-                 DO UPDATE SET effect = EXCLUDED.effect"
-            )
-            .insert()
-            .await?;
-            Ok(())
-        })
-        .await
+        self.authority
+            .revisions()
+            .mutate(boundary, async |tx| {
+                change_direct_permission(
+                    tx,
+                    boundary,
+                    &self.catalog,
+                    principal,
+                    ability,
+                    Some(effect),
+                )
+                .await
+            })
+            .await
     }
 
     pub async fn revoke_direct_permission(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         principal: EntityIdentity,
         ability: R::Ability,
     ) -> laravel::Result<()> {
-        let permission_key = self
-            .catalog
-            .key_for(ability)
-            .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let boundary_key = tenant.key();
-        let principal_key = principal.id().key();
-        let principal_type = principal.entity_type();
-        let resource_key = self.catalog.resource_key();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_identity(tx, tenant, principal, Eligibility::Principal).await?;
-                let permission_id =
-                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_principal_permissions
-                 WHERE boundary_key = {boundary_key}
-                   AND principal_type = {principal_type}
-                   AND principal_key = {principal_key}
-                   AND permission_id = {permission_id}"
-                )
-                .statement()
-                .await?;
-                Ok(())
+            .mutate(boundary, async |tx| {
+                change_direct_permission(tx, boundary, &self.catalog, principal, ability, None)
+                    .await
             })
             .await
     }
@@ -880,6 +808,85 @@ pub(crate) async fn change_role(
         WHERE c.boundary_key={key})").scalar::<bool>().await?;
     if conflict != Some(false) {
         return Err(abort_with(409, "Separation of duties conflict"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn change_role_permission<R: Resource>(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    catalog: &PermissionCatalog<R>,
+    role: RoleId,
+    ability: R::Ability,
+    grant: bool,
+) -> laravel::Result<()> {
+    let permission_key = catalog
+        .key_for(ability)
+        .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
+    let key = boundary.key();
+    require_role(tx, &key, role).await?;
+    let permission_id = permission_id(tx, &key, catalog.resource_key(), permission_key).await?;
+    let role_id = role.get();
+    if grant {
+        db::query!(
+            tx,
+            "INSERT INTO authority_role_permissions (boundary_key,role_id,permission_id)
+            VALUES ({key},{role_id},{permission_id}) ON CONFLICT DO NOTHING"
+        )
+        .insert()
+        .await?;
+    } else {
+        db::query!(
+            tx,
+            "DELETE FROM authority_role_permissions
+            WHERE boundary_key={key} AND role_id={role_id} AND permission_id={permission_id}"
+        )
+        .statement()
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn change_direct_permission<R: Resource>(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    catalog: &PermissionCatalog<R>,
+    principal: EntityIdentity,
+    ability: R::Ability,
+    effect: Option<PermissionEffect>,
+) -> laravel::Result<()> {
+    let permission_key = catalog
+        .key_for(ability)
+        .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
+    let key = boundary.key();
+    require_identity(tx, boundary, principal, Eligibility::Principal).await?;
+    let permission_id = permission_id(tx, &key, catalog.resource_key(), permission_key).await?;
+    let principal_type = principal.entity_type();
+    let principal_key = principal.id().key();
+    if let Some(effect) = effect {
+        let effect = match effect {
+            PermissionEffect::Allow => 1_i16,
+            PermissionEffect::Deny => 2_i16,
+        };
+        db::query!(
+            tx,
+            "INSERT INTO authority_principal_permissions
+            (boundary_key,principal_type,principal_key,permission_id,effect)
+            VALUES ({key},{principal_type},{principal_key},{permission_id},{effect})
+            ON CONFLICT (boundary_key,principal_type,principal_key,permission_id)
+            DO UPDATE SET effect=EXCLUDED.effect"
+        )
+        .insert()
+        .await?;
+    } else {
+        db::query!(
+            tx,
+            "DELETE FROM authority_principal_permissions
+            WHERE boundary_key={key} AND principal_type={principal_type}
+                AND principal_key={principal_key} AND permission_id={permission_id}"
+        )
+        .statement()
+        .await?;
     }
     Ok(())
 }

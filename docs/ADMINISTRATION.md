@@ -112,6 +112,45 @@ and relations are not themselves role assignments. The host must enforce
 workflow and resource-level SoD separately; two aliases controlled by one
 person are not automatically linked by the identity registry.
 
+## Guarded fact administration (AUTH-F10)
+
+FactAdministration<A,R> binds a separately configured VersionedPolicy<A>,
+a catalog for R and exactly one FactAdminAction. A is the administrative
+target (e.g. organization/management record), R the affected resource type.
+The typed FactChange covers direct Allow/Deny/revoke, role permission
+grant/revoke, relationship grant/revoke and ordinary grant Allow/Deny/revoke.
+It does not confer delegation capability or edit roles, registries or policies.
+
+The same writer transaction and revision lock verify current actor,
+administrative target, configured action, policy version and host verifier
+before executing the shared repository mutation. The target row is locked
+and the administrative predicate rechecked after the verifier. Direct
+self-target changes and edits to roles held by the actor (including inherited
+roles) are rejected. The verifier is trusted application code and must
+authorize exact subject/object/ability/relation and actual scope, current
+identity and membership, all indirect self-escalation (usersets, controlled
+aliases, removal or replacement of Deny), global permission changes,
+contextual attenuation and any required approval. In particular a permitted
+admin target is not automatically authority over every fact in its boundary.
+No arbitrary mutation closure, raw SQL from requests or independent engine.
+
+~~~rust
+let admin = FactAdministration::new(
+    administrative_policy, file_catalog, FactAdminAction::GrantAllow,
+)?;
+let result = admin.change(&context, management_id,
+    FactChange::IssueGrant {
+        target: file_id, ability: Ability::View,
+        subject: RelationshipSubject::principal(recipient),
+        terms: GrantTerms::allow(),
+    }, verify_exact_change).await?;
+~~~
+
+Approval requirements for this interface are host-owned. The role assignment
+interface retains its separate built-in approval modes. The host must not
+pass unconditional verification callbacks in production. Built-in checks
+do not establish a general comparison of effective administrative authority.
+
 ## Native integration and remaining gates
 
 Uses the existing native Laravel named connection, transaction, bound
@@ -122,9 +161,9 @@ the resource-read hot path. The constraint-insertion and hierarchy check
 can examine the entire boundary; large-graph performance is not yet
 benchmarked. No new dependency, compatibility schema or parallel engine.
 
-Pending F10: protected administration for role definitions, direct/role
-permissions, relationship/grant facts, policy/schema publication and
-contextual effective-authority comparison. Pending E10: general multi-role
+Pending F10: protected role-definition and policy/schema administration,
+general contextual effective-authority comparison and independent approvals
+for fact changes. Pending E10: general multi-role
 cardinality constraints, per-resource action separation, package-owned
 approval workflow and cross-identity real-person resolution. Durable
 administrative audit, denial audit and event integration belong to I06/I07.

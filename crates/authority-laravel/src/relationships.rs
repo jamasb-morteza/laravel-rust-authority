@@ -396,124 +396,109 @@ impl RelationshipStore {
         Self { authority }
     }
 
-    /// Grant a relationship tuple. A userset subject creates a bounded
-    /// implication edge; direct principal tuples are leaves. The tenant
-    /// revision, tuple and closure are committed atomically.
+    /// Grant a relationship tuple, maintaining bounded closure atomically.
     pub async fn grant(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         subject: RelationshipSubject,
         relation: &str,
         object: EntityIdentity,
     ) -> laravel::Result<()> {
-        let (subject_identity, subject_relation, position) = subject.parts();
-        if !valid_relation(relation) || subject_relation.is_some_and(|r| !valid_relation(r)) {
-            return Err(abort_with(422, "Invalid relationship relation"));
-        }
-        let (subject_id_bigint, subject_id_uuid) = id_parts(subject_identity.id().as_value())?;
-        let (object_id_bigint, object_id_uuid) = id_parts(object.id().as_value())?;
-        let boundary_key = tenant.key();
-        let subject_type = subject_identity.entity_type();
-        let object_type = object.entity_type();
-
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_identity(tx, tenant, subject_identity, position).await?;
-                require_identity(tx, tenant, object, Eligibility::Object).await?;
-                if subject_relation.is_some() {
-                    require_identity(tx, tenant, object, Eligibility::RelationshipNode).await?;
-                }
-
-                db::query!(
-                    tx,
-                    "INSERT INTO authority_relationship_tuples (
-                    boundary_key, subject_type, subject_id_bigint, subject_id_uuid,
-                    subject_relation, relation_key, object_type, object_id_bigint, object_id_uuid
-                 )
-                 VALUES (
-                    {boundary_key}, {subject_type}, {subject_id_bigint}, {subject_id_uuid},
-                    {subject_relation}, {relation}, {object_type},
-                    {object_id_bigint}, {object_id_uuid}
-                 )
-                 ON CONFLICT ON CONSTRAINT authority_relationship_tuple_unique DO NOTHING"
-                )
-                .insert()
-                .await?;
-
-                if let Some(source_relation) = subject_relation {
-                    add_closure_edge(
-                        tx,
-                        &boundary_key,
-                        Endpoint {
-                            kind: subject_type,
-                            bigint: subject_id_bigint,
-                            uuid: subject_id_uuid,
-                            relation: source_relation,
-                        },
-                        Endpoint {
-                            kind: object_type,
-                            bigint: object_id_bigint,
-                            uuid: object_id_uuid,
-                            relation,
-                        },
-                    )
-                    .await?;
-                }
-                Ok(())
+            .mutate(boundary, async |tx| {
+                change_relationship(tx, boundary, subject, relation, object, true).await
             })
             .await
     }
 
-    /// Revoke one exact tuple. Removing a userset edge rebuilds the tenant
-    /// closure so alternate paths remain effective and stale paths disappear.
+    /// Revoke one exact tuple and rebuild closure when necessary.
     pub async fn revoke(
         &self,
-        tenant: AuthorizationBoundary,
+        boundary: AuthorizationBoundary,
         subject: RelationshipSubject,
         relation: &str,
         object: EntityIdentity,
     ) -> laravel::Result<()> {
-        let (subject_identity, subject_relation, position) = subject.parts();
-        if !valid_relation(relation) || subject_relation.is_some_and(|r| !valid_relation(r)) {
-            return Err(abort_with(422, "Invalid relationship relation"));
-        }
-        let (subject_id_bigint, subject_id_uuid) = id_parts(subject_identity.id().as_value())?;
-        let (object_id_bigint, object_id_uuid) = id_parts(object.id().as_value())?;
-        let boundary_key = tenant.key();
-        let subject_type = subject_identity.entity_type();
-        let object_type = object.entity_type();
-
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_identity(tx, tenant, subject_identity, position).await?;
-                require_identity(tx, tenant, object, Eligibility::Object).await?;
-                if subject_relation.is_some() {
-                    require_identity(tx, tenant, object, Eligibility::RelationshipNode).await?;
-                }
-
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_relationship_tuples
-                 WHERE boundary_key = {boundary_key}
-                   AND subject_type = {subject_type}
-                   AND subject_id_bigint IS NOT DISTINCT FROM {subject_id_bigint}
-                   AND subject_id_uuid IS NOT DISTINCT FROM {subject_id_uuid}
-                   AND subject_relation IS NOT DISTINCT FROM {subject_relation}
-                   AND relation_key = {relation}
-                   AND object_type = {object_type}
-                   AND object_id_bigint IS NOT DISTINCT FROM {object_id_bigint}
-                   AND object_id_uuid IS NOT DISTINCT FROM {object_id_uuid}"
-                )
-                .statement()
-                .await?;
-
-                if subject_relation.is_some() {
-                    rebuild_relationship_closure(tx, &boundary_key).await?;
-                }
-                Ok(())
+            .mutate(boundary, async |tx| {
+                change_relationship(tx, boundary, subject, relation, object, false).await
             })
             .await
     }
+}
+
+pub(crate) async fn change_relationship(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    subject: RelationshipSubject,
+    relation: &str,
+    object: EntityIdentity,
+    grant: bool,
+) -> laravel::Result<()> {
+    let (identity, subject_relation, position) = subject.parts();
+    if !valid_relation(relation) || subject_relation.is_some_and(|r| !valid_relation(r)) {
+        return Err(abort_with(422, "Invalid relationship relation"));
+    }
+    require_identity(tx, boundary, identity, position).await?;
+    require_identity(tx, boundary, object, Eligibility::Object).await?;
+    if subject_relation.is_some() {
+        require_identity(tx, boundary, object, Eligibility::RelationshipNode).await?;
+    }
+    let (subject_id_bigint, subject_id_uuid) = id_parts(identity.id().as_value())?;
+    let (object_id_bigint, object_id_uuid) = id_parts(object.id().as_value())?;
+    let boundary_key = boundary.key();
+    let subject_type = identity.entity_type();
+    let object_type = object.entity_type();
+    if grant {
+        db::query!(
+            tx,
+            "INSERT INTO authority_relationship_tuples (
+            boundary_key,subject_type,subject_id_bigint,subject_id_uuid,subject_relation,
+            relation_key,object_type,object_id_bigint,object_id_uuid)
+            VALUES ({boundary_key},{subject_type},{subject_id_bigint},{subject_id_uuid},
+                {subject_relation},{relation},{object_type},{object_id_bigint},{object_id_uuid})
+            ON CONFLICT ON CONSTRAINT authority_relationship_tuple_unique DO NOTHING"
+        )
+        .insert()
+        .await?;
+        if let Some(source_relation) = subject_relation {
+            add_closure_edge(
+                tx,
+                &boundary_key,
+                Endpoint {
+                    kind: subject_type,
+                    bigint: subject_id_bigint,
+                    uuid: subject_id_uuid,
+                    relation: source_relation,
+                },
+                Endpoint {
+                    kind: object_type,
+                    bigint: object_id_bigint,
+                    uuid: object_id_uuid,
+                    relation,
+                },
+            )
+            .await?;
+        }
+    } else {
+        db::query!(
+            tx,
+            "DELETE FROM authority_relationship_tuples
+            WHERE boundary_key={boundary_key} AND subject_type={subject_type}
+              AND subject_id_bigint IS NOT DISTINCT FROM {subject_id_bigint}
+              AND subject_id_uuid IS NOT DISTINCT FROM {subject_id_uuid}
+              AND subject_relation IS NOT DISTINCT FROM {subject_relation}
+              AND relation_key={relation} AND object_type={object_type}
+              AND object_id_bigint IS NOT DISTINCT FROM {object_id_bigint}
+              AND object_id_uuid IS NOT DISTINCT FROM {object_id_uuid}"
+        )
+        .statement()
+        .await?;
+        if subject_relation.is_some() {
+            rebuild_relationship_closure(tx, &boundary_key).await?;
+        }
+    }
+    Ok(())
 }

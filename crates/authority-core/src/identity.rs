@@ -46,6 +46,12 @@ pub struct ResourceId<R: Resource> {
     value: R::Id,
     _resource: PhantomData<R>,
 }
+impl<R: Resource> Copy for ResourceId<R> {}
+impl<R: Resource> Clone for ResourceId<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 impl<R: Resource> ResourceId<R> {
     pub fn new(value: R::Id) -> Self {
         Self {

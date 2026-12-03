@@ -19,7 +19,7 @@ release yet. Laravel Rust is pinned to 0.1.5 while its API evolves.
 
 Build BoundaryConfig and IdentityRegistry with trusted aliases and ID kinds.
 Each registered model has explicit eligibility: principal, actor, resource,
-relationship node and future delegation positions. Non-login entities can
+relationship node and delegation positions. Non-login entities can
 hold roles. A type is not an implicit authorization grant.
 
 ~~~rust
@@ -94,7 +94,7 @@ No unrestricted query builder or mutation proof is exposed.
   constraints, including polymorphic ownership.
 - ReBAC direct typed tuples and bounded transitive userset implication.
 - Resource-instance grants with validity windows, group membership and
-  irreversible soft revocation. No delegation yet.
+  irreversible soft revocation and opt-in bounded direct grant delegation.
 - PostgreSQL native query scopes, counts, keyset pagination and bounded
   check_many (up to 1000 IDs). Revision-fenced compiled-plan cache.
 - Atomic trusted entity removal with domain deletion callback, fact cleanup,
@@ -144,6 +144,21 @@ assignment and graph changes are transactionally checked. Bootstrap and
 other trusted mutation stores are not request-facing administration APIs.
 See docs/ADMINISTRATION.md for modes, approval requirements and limitations.
 
+## Bounded delegation and protected fact changes
+
+Permission::with_delegation opts an ability into finite direct Allow grant
+chains. Trusted provisioning explicitly issues a delegable root. The current
+versioned policy issues an attenuated child only after transaction-bound
+issuer authorization and host verification. All ancestors remain subject
+to live validity and Deny checks. Parent revocation cascades; principal-
+dependent static Deny/Require restrictions are rejected for delegated
+abilities. See docs/DELEGATION.md.
+
+FactAdministration supports protected direct and role permission,
+relationship and ordinary grant changes via a separate administrative
+policy and an exact typed command. Host verifies exact scope and indirect
+escalation paths. See docs/ADMINISTRATION.md.
+
 ## Verification
 
 ~~~sh
@@ -162,7 +177,7 @@ application database. No automatic application database resets.
 
 Read docs/RESOURCE-CONTRACT.md, docs/DATA-MODEL.md, docs/SECURITY.md and
 docs/ROADMAP.md. The present package is **not complete**: dynamic policy
-schemas, registered custom scopes, general mutation/transition proofs, delegation,
+schemas, registered custom scopes, general mutation/transition proofs, advanced delegation,
 advanced field authorization, distributed cache, audit, RLS, provider adapters and
 production-scale/independent security testing are outstanding. Before the
 first release initial schemas/API can change; there is no parallel schema

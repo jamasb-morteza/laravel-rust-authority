@@ -229,7 +229,7 @@ impl<R: Resource> MutationPolicy<R> {
     }
 }
 
-async fn execute_select(
+pub(crate) async fn execute_select(
     tx: &mut AnyTransaction<'_>,
     sql: &db::Sql,
 ) -> laravel::Result<Vec<db::AnyRow>> {
