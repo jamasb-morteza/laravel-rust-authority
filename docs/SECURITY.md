@@ -100,3 +100,13 @@ tenant constraints. The host supplies trusted storage mapping and immutable
 published schema version; the read-only dynamic adapter deliberately does
 not attach backing-table-wide permission catalogs. No claim of arbitrary
 runtime DDL, full workflow/field policy or general schema administration.
+
+
+Organizational relation predicates share authoritative ReBAC and revision
+fencing. Target mappings use registered native IDs and type tags; missing
+attributes fail closed. Require constraints never create Allow. Source and
+destination assignment policies share one root writer transaction and release,
+with exact generated patch, row locks, post-state and live target checks.
+Host must keep general writable-field allowlists from bypassing assignment
+and maintain target existence/status and membership under the same consistency
+contract. Audit includes exact destination identity only, not host row values.

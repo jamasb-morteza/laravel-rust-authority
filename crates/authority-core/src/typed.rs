@@ -131,6 +131,18 @@ impl<R: Resource, T: Attribute> TypedField<R, T> {
     pub fn eq_principal_of<M: EntityModel<Id = T>>(self) -> TypedExpr<R> {
         self.compare(Compare::Eq, Operand::PrincipalOf(M::ALIAS, T::KIND))
     }
+    /// A host-declared single-type native foreign key to an organizational
+    /// entity. Match the actor's effective relation on that entity, not on
+    /// every record owned by it. The field must never be polymorphic.
+    pub fn related_to<M: EntityModel<Id = T>>(self, relation: &'static str) -> TypedExpr<R> {
+        TypedExpr::new(Expr::RelatedTo {
+            id_field: self.name,
+            entity_type_field: None,
+            entity_type: M::ALIAS,
+            id_kind: T::KIND,
+            relation,
+        })
+    }
     pub fn eq_tenant(self) -> TypedExpr<R> {
         self.compare(Compare::Eq, Operand::Tenant)
     }
@@ -156,6 +168,17 @@ impl<R: Resource, T: Attribute + crate::Identifier> TypedMorphField<R, T> {
             id_field,
             marker: PhantomData,
         }
+    }
+    /// Match an effective relation only when the stored morph tag and
+    /// native ID identify the configured organizational entity type.
+    pub fn related_to<M: EntityModel<Id = T>>(self, relation: &'static str) -> TypedExpr<R> {
+        TypedExpr::new(Expr::RelatedTo {
+            id_field: self.id_field,
+            entity_type_field: Some(self.entity_type_field),
+            entity_type: M::ALIAS,
+            id_kind: <T as Attribute>::KIND,
+            relation,
+        })
     }
     pub fn eq_principal(self) -> TypedExpr<R> {
         TypedExpr::new(Expr::MorphPrincipal {
@@ -192,6 +215,15 @@ impl<R: Resource> TypedIdentityField<R> {
             uuid_id_field,
             _resource: PhantomData,
         }
+    }
+
+    /// The registered backing column names for this identity mapping.
+    pub const fn columns(self) -> (&'static str, &'static str, &'static str) {
+        (
+            self.entity_type_field,
+            self.bigint_id_field,
+            self.uuid_id_field,
+        )
     }
 
     /// Compare the resource owner with the verified effective principal.
@@ -237,6 +269,11 @@ impl<R: Resource> TypedExpr<R> {
             expr,
             _resource: PhantomData,
         }
+    }
+    /// Compose an effective relationship into a policy. Use Rule::require
+    /// to constrain an existing permission rather than grant access.
+    pub fn related(relation: &'static str) -> Self {
+        Self::new(Expr::Related(relation))
     }
     pub fn always() -> Self {
         Self::new(Expr::Constant(true))

@@ -12,7 +12,7 @@ fn valid_resource_key(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn valid_relation_key(value: &str) -> bool {
+pub(crate) fn valid_relation_key(value: &str) -> bool {
     if value.is_empty() || value.len() > 63 {
         return false;
     }

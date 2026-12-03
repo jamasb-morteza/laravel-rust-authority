@@ -80,3 +80,10 @@ Both are audited authoritative facts. History survives domain deletion;
 no automatic reset. Runtime logical schema definitions currently reside
 in the trusted host, mapped to declared native columns; no schema registry
 or dynamic storage migration introduced.
+
+
+Organizational scopes reuse existing relationship tuples/closure; no
+organizational schema or tenant model imposed. Protected target assignment
+uses host-defined type/native ID slots. Audit envelopes may include the
+typed destination identity (target_type, target_key), independent of live
+domain rows.

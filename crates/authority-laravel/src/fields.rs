@@ -50,6 +50,10 @@ impl<R: Resource, T: ReadableAttribute> FieldReadPolicy<R, T> {
         }
         let policy =
             ValidatedPolicy::new(rules).map_err(|_| abort_with(422, "Invalid field policy"))?;
+        policy
+            .validate_relationship_targets(row.authority().registry())
+            .map_err(|_| abort_with(422, "Invalid field organizational mapping"))?;
+
         Ok(Self { row, field, policy })
     }
     async fn scope(&self, ctx: &AuthorizationContext) -> laravel::Result<AuthorizedQuery<R>> {
@@ -57,7 +61,11 @@ impl<R: Resource, T: ReadableAttribute> FieldReadPolicy<R, T> {
             .policy
             .bind_authorization(ctx, self.row.ability())
             .map_err(|_| abort_with(403, "Invalid field context"))?;
-        self.row.query(ctx).await?.narrow(&field)
+        let mut query = self.row.query(ctx).await?;
+        query.builder = query
+            .builder
+            .filter(crate::lower(&query.connection, field.predicate()));
+        Ok(query)
     }
     /// None means missing or denied. Some(None) means an authorized SQL NULL.
     pub async fn read(

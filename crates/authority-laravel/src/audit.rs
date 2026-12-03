@@ -21,6 +21,8 @@ pub struct AuditEvent {
     pub approver_key: Option<String>,
     pub resource_type: Option<String>,
     pub resource_key: Option<String>,
+    pub target_type: Option<String>,
+    pub target_key: Option<String>,
     pub correlation_id: Option<Uuid>,
     pub occurred_at: Timestamp,
 }
@@ -74,7 +76,7 @@ impl AuditStore {
         db::query!(
             conn,
             "SELECT boundary_key,revision,policy_version,action,actor_type,actor_key,
-            approver_type,approver_key,resource_type,resource_key,correlation_id,occurred_at
+            approver_type,approver_key,resource_type,resource_key,target_type,target_key,correlation_id,occurred_at
             FROM authority_audit_events WHERE boundary_key={key} AND revision>{after}
             ORDER BY revision LIMIT {limit}"
         )
@@ -189,6 +191,31 @@ pub(crate) async fn record_approver(
     let updated=db::query!(tx,"UPDATE authority_audit_events e SET approver_type={approver_type},approver_key={approver_key}
         FROM authority_boundaries b WHERE b.boundary_key={key} AND e.boundary_key=b.boundary_key
           AND e.revision=b.revision AND e.transaction_key=pg_current_xact_id()::text").update().await?;
+    if updated != 1 {
+        return Err(abort_with(503, "Audit event unavailable"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn record_target(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    target: EntityIdentity,
+) -> laravel::Result<()> {
+    if target.boundary() != boundary {
+        return Err(abort_with(403, "Invalid audit target boundary"));
+    }
+    let key = boundary.key();
+    let target_type = target.entity_type();
+    let target_key = target.id().key();
+    let updated = db::query!(
+        tx,
+        "UPDATE authority_audit_events e SET target_type={target_type},target_key={target_key}
+        FROM authority_boundaries b WHERE b.boundary_key={key} AND e.boundary_key=b.boundary_key
+          AND e.revision=b.revision AND e.transaction_key=pg_current_xact_id()::text"
+    )
+    .update()
+    .await?;
     if updated != 1 {
         return Err(abort_with(503, "Audit event unavailable"));
     }

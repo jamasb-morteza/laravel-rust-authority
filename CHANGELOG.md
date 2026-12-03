@@ -38,3 +38,8 @@
   protected updates, durable action history and concurrent conflict checks.
 - Runtime logical object schema and bounded structured rules on typed
   backing resources, shared IR, polymorphic owner and revision-fenced reads.
+
+- Composable live relationship scope predicates, typed organizational
+  FK/morph mapping, shared IR/SQL and revision fencing.
+- Transactional protected source/target assignment with exact polymorphic
+  patch, separate destination policy, locks and typed audit attribution.

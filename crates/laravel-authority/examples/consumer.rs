@@ -11,10 +11,26 @@ impl EntityModel for Contact {
     type Id = i64;
     const ALIAS: &'static str = "contact";
 }
+struct Team;
+impl EntityModel for Team {
+    type Id = i64;
+    const ALIAS: &'static str = "team";
+}
+impl Resource for Team {
+    type Id = i64;
+    type Ability = Ability;
+    const TABLE: &'static str = "teams";
+    const AUTHORITY_KEY: &'static str = "team";
+    const FIELDS: &'static [Field] = &[Field {
+        name: "id",
+        kind: Kind::Integer,
+    }];
+}
 struct Document;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ability {
     View,
+    Assign,
 }
 impl Resource for Document {
     type Id = i64;
@@ -40,6 +56,10 @@ impl Resource for Document {
         Field {
             name: "locked",
             kind: Kind::Boolean,
+        },
+        Field {
+            name: "owner_uuid",
+            kind: Kind::Uuid,
         },
     ];
 }
@@ -67,6 +87,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             },
             EntityType {
+                alias: "team",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    resource: true,
+                    relationship_node: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
                 alias: Document::AUTHORITY_KEY,
                 id_kind: IdKind::BigInt,
                 eligibility: EntityEligibility {
@@ -83,6 +112,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let contact = registry.resolve_model(boundary, ModelId::<Contact>::new(42))?;
     assert_ne!(user, contact);
     let ctx = registry.from_verified_direct_actor(user)?;
+    let organizational = ValidatedPolicy::<Document>::new(vec![Rule::require(
+        Ability::Assign,
+        TypedMorphField::<Document, i64>::new("owner_type", "owner_id")
+            .related_to::<Team>("member"),
+    )])?;
+    organizational.validate_relationship_targets(&registry)?;
+
     assert!(registry.from_verified_direct_actor(contact).is_err());
     let owner = TypedMorphField::<Document, i64>::new("owner_type", "owner_id");
     let locked = TypedField::<Document, bool>::new("locked");
@@ -148,6 +184,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         operand: DynamicOperand::Literal(DynamicValue::Boolean(false)),
                     },
                 }],
+                64,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let source = MutationPolicy::new(
+            authority
+                .policy::<Document>(
+                    1,
+                    Ability::Assign,
+                    vec![Rule::allow(Ability::Assign, owner.eq_principal())],
+                    64,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            &["owner_type", "owner_id", "owner_uuid"],
+            TypedExpr::always(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let target = authority
+            .policy::<Team>(
+                1,
+                Ability::Assign,
+                vec![Rule::allow(
+                    Ability::Assign,
+                    TypedExpr::related("assignable"),
+                )],
+                64,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let _assignment: TargetAssignmentPolicy<Document, Team> = TargetAssignmentPolicy::new(
+            source,
+            target,
+            TypedIdentityField::new("owner_type", "owner_id", "owner_uuid"),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let _scope = authority
+            .policy::<Document>(
+                1,
+                Ability::View,
+                vec![Rule::allow(
+                    Ability::View,
+                    TypedMorphField::<Document, i64>::new("owner_type", "owner_id")
+                        .related_to::<Team>("member"),
+                )],
                 64,
             )
             .map_err(|e| format!("{e:?}"))?;

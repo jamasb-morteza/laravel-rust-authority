@@ -13,13 +13,16 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         approver_key TEXT COLLATE "C",
         resource_type TEXT COLLATE "C",
         resource_key TEXT COLLATE "C",
+        target_type TEXT COLLATE "C",
+        target_key TEXT COLLATE "C",
         correlation_id UUID,
         occurred_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
         transaction_key TEXT NOT NULL DEFAULT pg_current_xact_id()::text,
         PRIMARY KEY (boundary_key,revision),
         CHECK ((actor_type IS NULL) = (actor_key IS NULL)),
         CHECK ((approver_type IS NULL) = (approver_key IS NULL)),
-        CHECK ((resource_type IS NULL) = (resource_key IS NULL))
+        CHECK ((resource_type IS NULL) = (resource_key IS NULL)),
+        CHECK ((target_type IS NULL) = (target_key IS NULL))
     )"#).statement().await?;
     tx.query(r#"CREATE TABLE authority_audit_changes (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -275,6 +275,10 @@ impl<R: Resource> VersionedPolicy<R> {
         authority.validate_resource::<R>()?;
         let policy = ValidatedPolicy::new(rules)
             .map_err(|_| abort_with(500, "Invalid authorization policy"))?;
+        policy
+            .validate_relationship_targets(authority.registry())
+            .map_err(|_| abort_with(422, "Invalid organizational target mapping"))?;
+
         if let Some(catalog) = &permissions {
             policy
                 .validate_delegation(ability, catalog)

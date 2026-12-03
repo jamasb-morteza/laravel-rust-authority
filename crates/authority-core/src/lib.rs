@@ -99,6 +99,16 @@ impl Compare {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Constant(bool),
+    /// Effective direct or inherited relationship to the current resource.
+    Related(&'static str),
+    /// Correlate a relationship to a declared native organizational FK.
+    RelatedTo {
+        id_field: &'static str,
+        entity_type_field: Option<&'static str>,
+        entity_type: &'static str,
+        id_kind: Kind,
+        relation: &'static str,
+    },
     Eq(&'static str, Operand),
     Compare(&'static str, Compare, Operand),
     TypedCompare(&'static str, Kind, Compare, Operand),
@@ -209,6 +219,47 @@ pub struct PermissionCheck {
     pub resource_id_kind: Kind,
     pub effect: PermissionEffect,
 }
+/// A bound relationship predicate shared by organizational constraints and
+/// permission-backed relationship paths. The resource mapping is trusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationshipCheck {
+    pub boundary_key: String,
+    pub principal_type: &'static str,
+    pub principal_key: String,
+    pub resource_key: &'static str,
+    pub relation_key: &'static str,
+    pub resource_table: &'static str,
+    pub resource_id_field: &'static str,
+    pub resource_id_kind: Kind,
+}
+impl RelationshipCheck {
+    fn bind<R: Resource>(principal: EntityIdentity, relation_key: &'static str) -> Self {
+        Self {
+            boundary_key: principal.boundary().key(),
+            principal_type: principal.entity_type(),
+            principal_key: principal.id().key(),
+            resource_key: R::AUTHORITY_KEY,
+            relation_key,
+            resource_table: R::TABLE,
+            resource_id_field: R::ID_FIELD,
+            resource_id_kind: R::Id::KIND,
+        }
+    }
+}
+impl PermissionCheck {
+    pub fn relationship(&self) -> Option<RelationshipCheck> {
+        Some(RelationshipCheck {
+            boundary_key: self.boundary_key.clone(),
+            principal_type: self.principal_type,
+            principal_key: self.principal_key.clone(),
+            resource_key: self.resource_key,
+            relation_key: self.relation_key?,
+            resource_table: self.resource_table,
+            resource_id_field: self.resource_id_field,
+            resource_id_kind: self.resource_id_kind,
+        })
+    }
+}
 /// Read-only access to the validated and context-bound relational representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Predicate {
@@ -230,6 +281,7 @@ pub enum Predicate {
         identity: EntityIdentity,
     },
     Permission(PermissionCheck),
+    Relationship(RelationshipCheck),
 }
 pub struct Plan<R: Resource> {
     context: AuthorizationContext,
@@ -262,7 +314,7 @@ impl<R: Resource> Plan<R> {
     pub fn predicate(&self) -> &Predicate {
         &self.predicate
     }
-    /// Permission-enabled plans require authoritative version/revision fencing,
+    /// Database-backed permission and relationship plans require authoritative version/revision fencing,
     /// even when boolean normalization removes their database predicates.
     pub fn requires_permission_state(&self) -> bool {
         self.requires_permission_state
@@ -414,7 +466,7 @@ fn evaluate(p: &Predicate, row: &Row) -> Option<bool> {
                 }
             }
         }
-        Predicate::Permission(_) => None,
+        Predicate::Permission(_) | Predicate::Relationship(_) => None,
     }
 }
 fn identifier(s: &str) -> bool {
@@ -516,6 +568,27 @@ fn validate_expr<R: Resource>(
     };
     match e {
         Expr::Constant(_) => Ok(()),
+        Expr::Related(relation) if permissions::valid_relation_key(relation) => Ok(()),
+        Expr::Related(_) => Err(Error::InvalidExpression),
+        Expr::RelatedTo {
+            id_field,
+            entity_type_field,
+            entity_type,
+            id_kind,
+            relation,
+        } => {
+            if !identifier(entity_type)
+                || !permissions::valid_relation_key(relation)
+                || !matches!(id_kind, Kind::Integer | Kind::Uuid)
+                || field(id_field)? != *id_kind
+                || entity_type_field
+                    .is_some_and(|tag| tag == *id_field || field(tag) != Ok(Kind::Text))
+            {
+                return Err(Error::InvalidExpression);
+            }
+            Ok(())
+        }
+
         Expr::Eq(n, v) => comparison(n, Compare::Eq, v),
         Expr::Compare(n, op, v) => comparison(n, *op, v),
         Expr::TypedCompare(n, kind, op, v) => {
@@ -607,6 +680,46 @@ impl<R: Resource> ValidatedPolicy<R> {
     pub fn new(rules: Vec<Rule<R>>) -> Result<Self, Error> {
         let schema = validate(&rules)?;
         Ok(Self { rules, schema })
+    }
+
+    /// Validate mapped organizational targets against the trusted identity
+    /// registry, independently of the current ability and actor. Native
+    /// adapters must call this before publishing executable policies.
+    pub fn validate_relationship_targets(&self, registry: &IdentityRegistry) -> Result<(), Error> {
+        fn walk(expr: &Expr, registry: &IdentityRegistry) -> Result<(), Error> {
+            match expr {
+                Expr::RelatedTo {
+                    entity_type,
+                    id_kind,
+                    ..
+                } => {
+                    let target = registry
+                        .entity_type(entity_type)
+                        .map_err(|_| Error::InvalidExpression)?;
+                    let kind = match target.id_kind {
+                        IdKind::BigInt => Kind::Integer,
+                        IdKind::Uuid => Kind::Uuid,
+                    };
+                    if kind != *id_kind
+                        || !(target.eligibility.resource || target.eligibility.relationship_node)
+                    {
+                        return Err(Error::InvalidExpression);
+                    }
+                }
+                Expr::All(children) | Expr::Any(children) => {
+                    for child in children {
+                        walk(child, registry)?;
+                    }
+                }
+                Expr::Not(child) => walk(child, registry)?,
+                _ => {}
+            }
+            Ok(())
+        }
+        for rule in &self.rules {
+            walk(&rule.when, registry)?;
+        }
+        Ok(())
     }
 
     /// Bind an identity-aware policy to a trusted direct actor context.
@@ -711,10 +824,22 @@ fn principal_sensitive(expr: &Expr) -> bool {
         Expr::Eq(_, operand)
         | Expr::Compare(_, _, operand)
         | Expr::TypedCompare(_, _, _, operand) => matches!(operand, Operand::PrincipalOf(..)),
-        Expr::MorphPrincipal { .. } | Expr::IdentityPrincipal { .. } => true,
+        Expr::MorphPrincipal { .. }
+        | Expr::IdentityPrincipal { .. }
+        | Expr::Related(_)
+        | Expr::RelatedTo { .. } => true,
         Expr::All(children) | Expr::Any(children) => children.iter().any(principal_sensitive),
         Expr::Not(child) => principal_sensitive(child),
         Expr::Constant(_) | Expr::In(..) | Expr::IdentityEquals { .. } => false,
+    }
+}
+
+fn relationship_sensitive(expr: &Expr) -> bool {
+    match expr {
+        Expr::Related(_) | Expr::RelatedTo { .. } => true,
+        Expr::All(children) | Expr::Any(children) => children.iter().any(relationship_sensitive),
+        Expr::Not(child) => relationship_sensitive(child),
+        _ => false,
     }
 }
 
@@ -740,7 +865,7 @@ fn bind_rules<R: Resource>(
     let (mut allows, mut denies, mut constraints) = (Vec::new(), Vec::new(), Vec::new());
     for r in rules.iter().filter(|r| r.ability == ability) {
         collect_identity_shapes(&r.when, &mut required_shapes);
-        let p = bind_expr(
+        let p = bind_expr::<R>(
             &r.when,
             schema,
             &mut required,
@@ -759,7 +884,9 @@ fn bind_rules<R: Resource>(
     let mut plan = Plan {
         context: context.context,
         predicate: Predicate::Constant(false),
-        requires_permission_state: false,
+        requires_permission_state: rules
+            .iter()
+            .any(|r| r.ability == ability && relationship_sensitive(&r.when)),
         required,
         required_shapes,
         boundary: context.boundary,
@@ -864,7 +991,7 @@ fn negate(p: Predicate) -> Predicate {
         p => Predicate::Not(Box::new(p)),
     }
 }
-fn bind_expr(
+fn bind_expr<R: Resource>(
     e: &Expr,
     schema: &Schema,
     required: &mut Schema,
@@ -898,6 +1025,37 @@ fn bind_expr(
     };
     match e {
         Expr::Constant(v) => Predicate::Constant(*v),
+        Expr::Related(relation) => {
+            Predicate::Relationship(RelationshipCheck::bind::<R>(principal, relation))
+        }
+        Expr::RelatedTo {
+            id_field,
+            entity_type_field,
+            entity_type,
+            id_kind,
+            relation,
+        } => {
+            required.insert(id_field, *id_kind);
+            let mut check = RelationshipCheck::bind::<R>(principal, relation);
+            check.resource_key = entity_type;
+            check.resource_id_field = id_field;
+            check.resource_id_kind = *id_kind;
+            let predicate = Predicate::Relationship(check);
+            if let Some(tag) = entity_type_field {
+                required.insert(tag, Kind::Text);
+                Predicate::All(vec![
+                    Predicate::Compare(
+                        tag,
+                        Compare::Eq,
+                        BoundOperand::Value(Value::Text(entity_type)),
+                    ),
+                    predicate,
+                ])
+            } else {
+                predicate
+            }
+        }
+
         Expr::Eq(n, v) => bind_compare(n, Compare::Eq, v, required),
         Expr::Compare(n, op, v) | Expr::TypedCompare(n, _, op, v) => {
             bind_compare(n, *op, v, required)
@@ -956,11 +1114,11 @@ fn bind_expr(
         Expr::All(ps) | Expr::Any(ps) => {
             let children = ps
                 .iter()
-                .map(|p| bind_expr(p, schema, required, principal, tenant))
+                .map(|p| bind_expr::<R>(p, schema, required, principal, tenant))
                 .collect();
             normalize_group(children, matches!(e, Expr::All(_)))
         }
-        Expr::Not(p) => negate(bind_expr(p, schema, required, principal, tenant)),
+        Expr::Not(p) => negate(bind_expr::<R>(p, schema, required, principal, tenant)),
     }
 }
 

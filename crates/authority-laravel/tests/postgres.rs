@@ -69,6 +69,8 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
     for (alias, id_kind) in [
         ("authority_test_files", IdKind::BigInt),
         ("authority_test_composite_files", IdKind::BigInt),
+        ("authority_test_assignments", IdKind::BigInt),
+        ("standalone_assignment", IdKind::Uuid),
         ("authority_test_custom_objects", IdKind::BigInt),
         ("authority_test_custom_standalone", IdKind::Uuid),
         ("authority_test_deals", IdKind::Uuid),
@@ -3804,6 +3806,611 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
     Ok(())
 }
 
+// Organizational scope is a mandatory predicate, not an implicit Allow.
+async fn organizational_scope_equivalence() -> laravel::Result<()> {
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let actor = principal(b, 98765_i64);
+    let ctx = verified_context(b, actor);
+    let contact = verified_context(b, entity(b, "contact", 98765_i64));
+    let rbac = authority.rbac(
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap(),
+    );
+    rbac.provision(b).await?;
+    let role = rbac.create_role(b, "org_scope_test").await?;
+    rbac.grant_role_permission(b, role, Ability::View).await?;
+    rbac.assign_role(b, actor, role).await?;
+    rbac.assign_role(b, contact.actor(), role).await?;
+    let graph = authority.relationships();
+    let team = entity(b, "team", 98765_i64);
+    let department = entity(b, "workspace", Uuid::from_u128(98765));
+    let file = |id| resource::<File>(b, ResourceId::new(id));
+    graph
+        .grant(b, RelationshipSubject::principal(actor), "member", team)
+        .await?;
+    graph
+        .grant(
+            b,
+            RelationshipSubject::userset(team, "member"),
+            "member",
+            department,
+        )
+        .await?;
+    graph
+        .grant(
+            b,
+            RelationshipSubject::userset(department, "member"),
+            "team_records",
+            file(8),
+        )
+        .await?;
+    graph
+        .grant(
+            b,
+            RelationshipSubject::principal(actor),
+            "assigned",
+            file(9),
+        )
+        .await?;
+    let scope = || TypedExpr::<File>::related("team_records").or(TypedExpr::related("assigned"));
+    let rules = || {
+        vec![
+            Rule::require(Ability::View, scope()),
+            Rule::deny(
+                Ability::View,
+                TypedField::<File, bool>::new("locked").eq(true),
+            ),
+        ]
+    };
+    let catalog =
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap();
+    let policy =
+        authority.policy_with_permissions(2, Ability::View, rules(), catalog.clone(), 8)?;
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![8, 9]
+    );
+    assert_eq!(policy.query(&contact).await?.count().await?, 0);
+    let plain = compile(&ctx, Ability::View, &[Rule::allow(Ability::View, scope())]).unwrap();
+    assert!(authority.query(&plain).is_err());
+    let folded = compile(
+        &ctx,
+        Ability::View,
+        &[Rule::allow(Ability::View, TypedExpr::always().or(scope()))],
+    )
+    .unwrap();
+    assert!(authority.query(&folded).is_err());
+    assert!(
+        ValidatedPolicy::<File>::new(vec![Rule::require(
+            Ability::View,
+            TypedExpr::related("bad;sql")
+        )])
+        .is_err()
+    );
+    let without_permission = authority.policy(2, Ability::View, rules(), 4)?;
+    assert_eq!(without_permission.query(&ctx).await?.count().await?, 0);
+    let old = policy.query(&ctx).await?;
+    graph
+        .revoke(b, RelationshipSubject::principal(actor), "member", team)
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    rbac.deny_direct_permission(b, actor, Ability::View).await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    let delegable = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_delegation(),
+    ])
+    .unwrap();
+    assert!(
+        authority
+            .policy_with_permissions(2, Ability::View, rules(), delegable, 4)
+            .is_err()
+    );
+    Ok(())
+}
+
+struct AssignmentRecord;
+impl Resource for AssignmentRecord {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_assignments";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "assignee_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "assignee_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "assignee_uuid",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+struct TeamTarget;
+impl EntityModel for TeamTarget {
+    type Id = i64;
+    const ALIAS: &'static str = "team";
+}
+impl Resource for TeamTarget {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_teams";
+    const AUTHORITY_KEY: &'static str = "team";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "active",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+struct WorkspaceTarget;
+impl Resource for WorkspaceTarget {
+    type Ability = Ability;
+    type Id = Uuid;
+    const TABLE: &'static str = "authority_test_workspaces";
+    const AUTHORITY_KEY: &'static str = "workspace";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "active",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+async fn target_assignment_equivalence() -> laravel::Result<()> {
+    use authority_laravel::TargetAssignmentPolicy;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let b2 = boundary(2_i64);
+    let actor = principal(b, 98766_i64);
+    let ctx = verified_context(b, actor);
+    let conn = db::default_connection()?;
+    conn.query("CREATE TABLE authority_test_assignments(id BIGINT,tenant_id BIGINT,assignee_type TEXT,
+        assignee_bigint BIGINT,assignee_uuid UUID,locked BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,id))").statement().await?;
+    conn.query("INSERT INTO authority_test_assignments VALUES (1,1,'team',10,NULL,false),(2,1,'team',10,NULL,true),(1,2,'team',20,NULL,false)").statement().await?;
+    conn.query("CREATE TABLE authority_test_teams(id BIGINT,tenant_id BIGINT,active BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,id))").statement().await?;
+    conn.query("INSERT INTO authority_test_teams VALUES (10,1,true),(11,1,true),(12,1,false),(13,2,true),(10,2,true)").statement().await?;
+    conn.query("CREATE TABLE authority_test_workspaces(id UUID,tenant_id BIGINT,active BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,id))").statement().await?;
+    let workspace_id = Uuid::from_u128(345);
+    db::query!(
+        conn,
+        "INSERT INTO authority_test_workspaces VALUES ({workspace_id},1,true)"
+    )
+    .statement()
+    .await?;
+    let graph = authority.relationships();
+    for id in [10_i64, 12] {
+        graph
+            .grant(
+                b,
+                RelationshipSubject::principal(actor),
+                "assignable",
+                resource::<TeamTarget>(b, ResourceId::new(id)),
+            )
+            .await?;
+    }
+    graph
+        .grant(
+            b2,
+            RelationshipSubject::principal(principal(b2, 98766_i64)),
+            "assignable",
+            resource::<TeamTarget>(b2, ResourceId::new(13)),
+        )
+        .await?;
+    graph
+        .grant(
+            b,
+            RelationshipSubject::principal(actor),
+            "assignable",
+            resource::<WorkspaceTarget>(b, ResourceId::new(workspace_id)),
+        )
+        .await?;
+    let fields = TypedIdentityField::<AssignmentRecord>::new(
+        "assignee_type",
+        "assignee_bigint",
+        "assignee_uuid",
+    );
+    let source = || {
+        MutationPolicy::new(
+            authority.policy(
+                2,
+                Ability::Update,
+                vec![Rule::allow(
+                    Ability::Update,
+                    !TypedField::<AssignmentRecord, bool>::new("locked").eq(true),
+                )],
+                4,
+            )?,
+            &["assignee_type", "assignee_bigint", "assignee_uuid"],
+            TypedExpr::always(),
+        )
+    };
+    let team_policy = || {
+        authority.policy::<TeamTarget>(
+            2,
+            Ability::View,
+            vec![
+                Rule::allow(Ability::View, TypedExpr::related("assignable")),
+                Rule::require(
+                    Ability::View,
+                    TypedField::<TeamTarget, bool>::new("active").eq(true),
+                ),
+            ],
+            4,
+        )
+    };
+    let target = TargetAssignmentPolicy::new(source()?, team_policy()?, fields)?;
+    let verify = async |_: &mut db::AnyTransaction<'_>,
+                        _: &AuthorizationContext,
+                        _: ResourceId<AssignmentRecord>,
+                        _: EntityIdentity| Ok(true);
+    let id = ResourceId::new(1);
+    let read = authority.policy::<AssignmentRecord>(
+        2,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+        4,
+    )?;
+    let old = read.query(&ctx).await?;
+    let org = authority.policy::<AssignmentRecord>(
+        2,
+        Ability::View,
+        vec![
+            Rule::allow(Ability::View, TypedExpr::always()),
+            Rule::require(
+                Ability::View,
+                TypedMorphField::<AssignmentRecord, i64>::new("assignee_type", "assignee_bigint")
+                    .related_to::<TeamTarget>("assignable"),
+            ),
+            Rule::deny(
+                Ability::View,
+                TypedField::<AssignmentRecord, bool>::new("locked").eq(true),
+            ),
+        ],
+        4,
+    )?;
+    assert_eq!(org.query(&ctx).await?.ids_after(None, 100).await?, vec![1]);
+    let field = FieldReadPolicy::new(
+        authority.policy::<AssignmentRecord>(
+            2,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        TypedField::<AssignmentRecord, &'static str>::new("assignee_type"),
+        vec![Rule::allow(
+            Ability::View,
+            TypedMorphField::<AssignmentRecord, i64>::new("assignee_type", "assignee_bigint")
+                .related_to::<TeamTarget>("assignable"),
+        )],
+    )?;
+    assert_eq!(field.read(&ctx, id).await?, Some(Some("team".into())));
+
+    struct Unknown;
+    impl EntityModel for Unknown {
+        type Id = i64;
+        const ALIAS: &'static str = "not_registered";
+    }
+    assert!(
+        authority
+            .policy::<AssignmentRecord>(
+                2,
+                Ability::View,
+                vec![Rule::allow(
+                    Ability::View,
+                    TypedField::<AssignmentRecord, i64>::new("assignee_bigint")
+                        .related_to::<Unknown>("assignable")
+                )],
+                4
+            )
+            .is_err()
+    );
+
+    let audit = authority.audit();
+    let mut audit_cursor = -1;
+    loop {
+        let page = audit.events_after(b, audit_cursor, 500).await?;
+        if let Some(last) = page.last() {
+            audit_cursor = last.revision;
+        }
+        if page.len() < 500 {
+            break;
+        }
+    }
+    for denied in [11, 12, 13, 999] {
+        assert!(
+            target
+                .assign(&ctx, id, ResourceId::new(denied), verify)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        target
+            .assign(&ctx, ResourceId::new(2), ResourceId::new(10), verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        target
+            .assign(&ctx, id, ResourceId::new(10), async |_, _, _, _| Ok(false))
+            .await
+            .is_err()
+    );
+    assert!(old.contains(id).await?);
+    let workspace = TargetAssignmentPolicy::new(
+        source()?,
+        authority.policy::<WorkspaceTarget>(
+            2,
+            Ability::View,
+            vec![
+                Rule::allow(Ability::View, TypedExpr::related("assignable")),
+                Rule::require(
+                    Ability::View,
+                    TypedField::<WorkspaceTarget, bool>::new("active").eq(true),
+                ),
+            ],
+            4,
+        )?,
+        fields,
+    )?;
+    workspace
+        .assign(&ctx, id, ResourceId::new(workspace_id), verify)
+        .await?;
+    let workspace_rows = authority.policy::<AssignmentRecord>(
+        2,
+        Ability::View,
+        vec![Rule::allow(
+            Ability::View,
+            fields.eq_identity(resource::<WorkspaceTarget>(
+                b,
+                ResourceId::new(workspace_id),
+            )),
+        )],
+        4,
+    )?;
+    assert_eq!(
+        workspace_rows
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1]
+    );
+    assert_eq!(org.query(&ctx).await?.count().await?, 0);
+    assert_eq!(field.read(&ctx, id).await?, None);
+    assert_eq!(old.count().await?, 0);
+    let events = audit.events_after(b, audit_cursor, 500).await?;
+    let assignment = events.last().unwrap();
+    assert_eq!(assignment.action, "resource_assigned");
+    assert_eq!(
+        assignment.resource_type.as_deref(),
+        Some(AssignmentRecord::AUTHORITY_KEY)
+    );
+    assert_eq!(assignment.resource_key.as_deref(), Some("i64:1"));
+    assert_eq!(assignment.target_type.as_deref(), Some("workspace"));
+    assert_eq!(
+        assignment.target_key.as_deref(),
+        Some(workspace_id.revision_key().as_str())
+    );
+
+    target.assign(&ctx, id, ResourceId::new(10), verify).await?;
+    let team_rows = authority.policy::<AssignmentRecord>(
+        2,
+        Ability::View,
+        vec![Rule::allow(
+            Ability::View,
+            fields.eq_identity(resource::<TeamTarget>(b, ResourceId::new(10))),
+        )],
+        4,
+    )?;
+    assert_eq!(
+        team_rows.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 2]
+    );
+    assert_eq!(workspace_rows.query(&ctx).await?.count().await?, 0);
+    assert_eq!(org.query(&ctx).await?.ids_after(None, 100).await?, vec![1]);
+    graph
+        .revoke(
+            b,
+            RelationshipSubject::principal(actor),
+            "assignable",
+            resource::<TeamTarget>(b, ResourceId::new(10)),
+        )
+        .await?;
+    assert!(
+        target
+            .assign(&ctx, id, ResourceId::new(10), verify)
+            .await
+            .is_err()
+    );
+    let foreign = authority.policy::<TeamTarget>(
+        1,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+        4,
+    )?;
+    assert!(TargetAssignmentPolicy::new(source()?, foreign, fields).is_err());
+    Ok(())
+}
+
+struct StandaloneAssignment;
+impl Resource for StandaloneAssignment {
+    type Ability = Ability;
+    type Id = Uuid;
+    const TABLE: &'static str = "authority_test_standalone_assignments";
+    const AUTHORITY_KEY: &'static str = "standalone_assignment";
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "assignee_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "assignee_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "assignee_uuid",
+            kind: Kind::Uuid,
+        },
+    ];
+}
+struct StandaloneTeam;
+impl Resource for StandaloneTeam {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_standalone_teams";
+    const AUTHORITY_KEY: &'static str = "team";
+    const FIELDS: &'static [Field] = &[Field {
+        name: "id",
+        kind: Kind::Integer,
+    }];
+}
+impl EntityModel for StandaloneTeam {
+    type Id = i64;
+    const ALIAS: &'static str = "team";
+}
+
+async fn standalone_scopes_and_targets() -> laravel::Result<()> {
+    use authority_laravel::TargetAssignmentPolicy;
+    let b = BoundaryConfig::new("standalone_scopes", "primary", BoundaryMode::Standalone)
+        .unwrap()
+        .resolve(None)
+        .unwrap();
+    let authority = authority_for(b);
+    authority.revisions().initialize(b, 1).await?;
+    let conn = db::default_connection()?;
+    conn.query(
+        "CREATE TABLE authority_test_standalone_assignments(id UUID PRIMARY KEY,assignee_type TEXT,
+        assignee_bigint BIGINT,assignee_uuid UUID)",
+    )
+    .statement()
+    .await?;
+    conn.query("CREATE TABLE authority_test_standalone_teams(id BIGINT PRIMARY KEY)")
+        .statement()
+        .await?;
+    conn.query("INSERT INTO authority_test_standalone_teams VALUES (1),(2)")
+        .statement()
+        .await?;
+    let id = Uuid::from_u128(121);
+    db::query!(
+        conn,
+        "INSERT INTO authority_test_standalone_assignments VALUES ({id},'team',2,NULL)"
+    )
+    .statement()
+    .await?;
+    let actor = principal(b, Uuid::from_u128(3456));
+    let ctx = verified_context(b, actor);
+    let rel = authority.relationships();
+    let team = resource::<StandaloneTeam>(b, ResourceId::new(1));
+    rel.grant(b, RelationshipSubject::principal(actor), "member", team)
+        .await?;
+    let read = authority.policy::<StandaloneAssignment>(
+        1,
+        Ability::View,
+        vec![Rule::allow(
+            Ability::View,
+            TypedMorphField::<StandaloneAssignment, i64>::new("assignee_type", "assignee_bigint")
+                .related_to::<StandaloneTeam>("member"),
+        )],
+        4,
+    )?;
+    assert_eq!(read.query(&ctx).await?.count().await?, 0);
+    let source = MutationPolicy::new(
+        authority.policy::<StandaloneAssignment>(
+            1,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["assignee_type", "assignee_bigint", "assignee_uuid"],
+        TypedExpr::always(),
+    )?;
+    let target = authority.policy::<StandaloneTeam>(
+        1,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::related("member"))],
+        4,
+    )?;
+    let policy = TargetAssignmentPolicy::new(
+        source,
+        target,
+        TypedIdentityField::new("assignee_type", "assignee_bigint", "assignee_uuid"),
+    )?;
+    let verify = async |_: &mut db::AnyTransaction<'_>,
+                        _: &AuthorizationContext,
+                        _: ResourceId<StandaloneAssignment>,
+                        _: EntityIdentity| Ok(true);
+    assert!(
+        policy
+            .assign(&ctx, ResourceId::new(id), ResourceId::new(2), verify)
+            .await
+            .is_err()
+    );
+    policy
+        .assign(&ctx, ResourceId::new(id), ResourceId::new(1), verify)
+        .await?;
+    assert_eq!(
+        read.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![id]
+    );
+    let old = read.query(&ctx).await?;
+    rel.revoke(b, RelationshipSubject::principal(actor), "member", team)
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(read.query(&ctx).await?.count().await?, 0);
+    assert!(
+        policy
+            .assign(&ctx, ResourceId::new(id), ResourceId::new(1), verify)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -3979,6 +4586,9 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(delegation_equivalence()).await?;
         Box::pin(standalone_delegation_lifecycle()).await?;
         Box::pin(guarded_fact_administration()).await?;
+        Box::pin(organizational_scope_equivalence()).await?;
+        Box::pin(target_assignment_equivalence()).await?;
+        Box::pin(standalone_scopes_and_targets()).await?;
         Box::pin(durable_audit_and_events()).await?;
         Ok(())
     }).await

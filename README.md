@@ -180,6 +180,16 @@ policy IR and native revision-fenced read path. These are initial slices,
 not arbitrary runtime DDL or a full workflow engine. See
 docs/DYNAMIC-DUTIES.md and docs/DYNAMIC-SCHEMAS.md.
 
+## Organizational and target scopes
+
+Compose live direct/inherited relationships with typed ABAC and mandatory
+Require rules. Native organizational FK/morph scopes reuse the same
+relationship graph and compiler. TargetAssignmentPolicy separately checks
+the source and destination in the protected mutation transaction, writes
+only the exact polymorphic identity and rechecks both constraints.
+Standalone and optional tenancy are supported. See
+docs/ORGANIZATIONAL-AND-TARGET-SCOPES.md for host contracts and limits.
+
 ## Verification
 
 ~~~sh

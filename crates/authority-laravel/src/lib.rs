@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use authority_core::{
     BoundOperand, Compare, Identifier, Kind, PermissionCheck, PermissionEffect, Plan, Predicate,
-    Resource, ResourceId, Value,
+    RelationshipCheck, Resource, ResourceId, Value,
 };
 use authority_relational::ReadScope;
 use laravel::container::Registrar;
@@ -28,7 +28,7 @@ pub use dynamic::DynamicPolicy;
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
-pub use mutation::{MutationPatch, MutationPolicy};
+pub use mutation::{MutationPatch, MutationPolicy, TargetAssignmentPolicy};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{RevisionStore, VersionedPolicy};
@@ -224,7 +224,7 @@ impl Authority {
         if plan.requires_permission_state() {
             return Err(laravel::abort_with(
                 422,
-                "Permission plans require VersionedPolicy",
+                "Database-backed plans require VersionedPolicy",
             ));
         }
         self.validate_context(&plan.context())?;
@@ -296,13 +296,11 @@ fn lower(connection: &db::AnyConnection, p: &Predicate) -> Condition {
             identity,
         } => identity_condition(entity_type_field, bigint_id_field, uuid_id_field, *identity),
         Predicate::Permission(check) => permission_condition(connection, check),
+        Predicate::Relationship(check) => relationship_condition(connection, check),
     }
 }
-fn relationship_condition(
-    connection: &db::AnyConnection,
-    check: &PermissionCheck,
-    relation_key: &str,
-) -> Condition {
+fn relationship_condition(connection: &db::AnyConnection, check: &RelationshipCheck) -> Condition {
+    let relation_key = check.relation_key;
     let boundary_key = check.boundary_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
@@ -557,8 +555,8 @@ fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck)
             let direct_allow =
                 direct.filter(col("authority_principal_permissions.effect").eq(1_i16));
             let mut allow_paths = db::exists(direct_allow) | db::exists(role);
-            if let Some(relation_key) = check.relation_key {
-                allow_paths |= relationship_condition(connection, check, relation_key);
+            if let Some(relation) = check.relationship() {
+                allow_paths |= relationship_condition(connection, &relation);
             }
             if check.grants {
                 allow_paths |= grant_condition(connection, check);

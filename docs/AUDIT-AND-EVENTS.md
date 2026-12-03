@@ -101,3 +101,9 @@ specific event types, native durable consumer/checkpoint/retry workflow,
 queue/scheduler integration and external immutable export are pending.
 Audit write amplification, large cascade and multi-process delivery
 benchmarks and independent security review remain required.
+
+
+Protected target assignment records resource_assigned with the source
+resource identity and optional exact target_type/target_key in the
+same audit envelope. These are historical identifiers, not live model
+values, and remain excluded from the minimal native event payload.

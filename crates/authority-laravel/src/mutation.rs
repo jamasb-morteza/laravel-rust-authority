@@ -1,10 +1,14 @@
 //! Restricted transactional updates. No detached authorization proof or raw
 //! caller-controlled builder. Only trusted application configuration defines
 //! mutation ability, writable fields and the mandatory postcondition.
-use crate::{VersionedPolicy, lower, value_expr};
+use crate::{
+    VersionedPolicy, identity_condition, lower,
+    revision::{Eligibility, current_revision, require_identity},
+    value_expr,
+};
 use authority_core::{
-    Attribute, AuthorizationContext, Identifier, Kind, Resource, ResourceId, Rule, TypedExpr,
-    TypedField, ValidatedPolicy, Value,
+    Attribute, AuthorizationContext, EntityIdentity, Identifier, Kind, Resource, ResourceId, Rule,
+    SecurityId, TypedExpr, TypedField, TypedIdentityField, ValidatedPolicy, Value,
 };
 use laravel::{
     abort_with,
@@ -142,6 +146,10 @@ impl<R: Resource> MutationPolicy<R> {
         }
         let after = ValidatedPolicy::new(vec![Rule::allow(before.ability(), after)])
             .map_err(|_| abort_with(422, "Invalid mutation postcondition"))?;
+        after
+            .validate_relationship_targets(before.authority().registry())
+            .map_err(|_| abort_with(422, "Invalid postcondition organizational mapping"))?;
+
         Ok(Self {
             before,
             after,
@@ -178,6 +186,21 @@ impl<R: Resource> MutationPolicy<R> {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
     {
+        self.update_inner(context, id, patch, None, verify_actor)
+            .await
+    }
+
+    async fn update_inner<F>(
+        &self,
+        context: &AuthorizationContext,
+        id: ResourceId<R>,
+        patch: MutationPatch<R>,
+        target: Option<TargetGuard>,
+        verify_actor: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(&mut AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
+    {
         if patch.values.is_empty() || !patch.values.keys().all(|name| self.writable.contains(name))
         {
             return Err(abort_with(403, "Mutation fields are not authorized"));
@@ -190,53 +213,205 @@ impl<R: Resource> MutationPolicy<R> {
             .after
             .bind_authorization(context, self.before.ability())
             .map_err(|_| abort_with(403, "Invalid mutation context"))?;
-        let key = boundary.key();
         let version = self.before.version();
-        authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::guarded("resource_updated", context.actor(), Some((R::AUTHORITY_KEY,id.value().revision_key()))), async |tx| {
-            // A nested/savepoint or older snapshot cannot establish this contract.
-            let isolation=tx.query("SHOW transaction_isolation").scalar::<String>().await?;
-            if tx.level()!=1 || isolation.as_deref()!=Some("read committed") {
-                return Err(abort_with(409,"Mutation requires a root READ COMMITTED transaction"));
-            }
-            let revision=db::query!(tx,"SELECT revision FROM authority_boundaries WHERE boundary_key={key} AND policy_version={version}").scalar::<i64>().await?
-                .ok_or_else(||abort_with(503,"Authorization state unavailable"))?;
-            if !verify_actor(tx,context).await? { return Err(abort_with(403,"Actor is not currently authorized")); }
-            let fence=self.before.fence(&connection,context,revision);
-            let authorized=connection.table(R::TABLE)
-                .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-                .filter(lower(&connection,before.predicate()) & fence.clone())
-                .select([R::ID_FIELD]);
-            // Builder's validated compiler produces quoted identifiers and native
-            // placeholders; execute it on the transaction, not its pool.
-            let lock_sql=authorized.clone().lock_for_update().to_sql()?;
-            if execute_select(tx,&lock_sql).await?.len()!=1 {
-                return Err(abort_with(404,"Resource not found"));
-            }
-            crate::duties::check(tx,boundary,context.actor(),id,self.duty.as_ref()).await?;
-            // Re-evaluate every permission including grant statement-time expiry
-            // after any lock wait, in the same statement that changes the row.
-            // In shared-database tenancy, a domain ID need only be unique
-            // inside its tenant. Match both native key columns in the UPDATE.
-            let (target_key, pre_sql) = match R::TENANT_FIELD {
-                Some(tenant) => (
-                    format!("(\"{}\", \"{}\")", R::ID_FIELD, tenant),
-                    authorized.select([R::ID_FIELD, tenant]).to_sql()?,
+        let audit_action = if target.is_some() {
+            "resource_assigned"
+        } else {
+            "resource_updated"
+        };
+        authority
+            .revisions()
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::guarded(
+                    audit_action,
+                    context.actor(),
+                    Some((R::AUTHORITY_KEY, id.value().revision_key())),
                 ),
-                None => (format!("\"{}\"", R::ID_FIELD), authorized.to_sql()?),
-            };
-            if execute_patch::<R>(tx, &target_key, &pre_sql, patch).await? != 1 {
-                return Err(abort_with(404,"Resource not found"));
-            }
-            let post_sql=connection.table(R::TABLE)
-                .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-                .filter(lower(&connection,after.predicate()) & fence)
-                .select([R::ID_FIELD]).to_sql()?;
-            if execute_select(tx,&post_sql).await?.len()!=1 {
-                return Err(abort_with(403,"Mutation postcondition rejected"));
-            }
-            if let Some(action)=&self.duty { crate::duties::record(tx,boundary,context.actor(),id,action,revision).await?; }
-            Ok(())
-        }).await
+                async |tx| {
+                    let revision = current_revision(tx, boundary, version).await?;
+                    if !verify_actor(tx, context).await? {
+                        return Err(abort_with(403, "Actor is not currently authorized"));
+                    }
+                    let fence = self.before.fence(&connection, context, revision);
+                    let authorized = connection
+                        .table(R::TABLE)
+                        .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+                        .filter(lower(&connection, before.predicate()) & fence.clone())
+                        .select([R::ID_FIELD]);
+                    // Builder's validated compiler produces quoted identifiers and native
+                    // placeholders; execute it on the transaction, not its pool.
+                    let lock_sql = authorized.clone().lock_for_update().to_sql()?;
+                    if execute_select(tx, &lock_sql).await?.len() != 1 {
+                        return Err(abort_with(404, "Resource not found"));
+                    }
+                    crate::duties::check(tx, boundary, context.actor(), id, self.duty.as_ref())
+                        .await?;
+                    if let Some(target) = &target {
+                        require_identity(tx, boundary, target.identity, Eligibility::Object)
+                            .await?;
+                        // Lock the actual authorized destination, then check again
+                        // after waiting for any concurrent domain row transaction.
+                        if execute_select(tx, &target.lock).await?.len() != 1
+                            || execute_select(tx, &target.check).await?.len() != 1
+                        {
+                            return Err(abort_with(403, "Assignment target not authorized"));
+                        }
+                    }
+
+                    // Re-evaluate every permission including grant statement-time expiry
+                    // after any lock wait, in the same statement that changes the row.
+                    // In shared-database tenancy, a domain ID need only be unique
+                    // inside its tenant. Match both native key columns in the UPDATE.
+                    let (target_key, pre_sql) = match R::TENANT_FIELD {
+                        Some(tenant) => (
+                            format!("(\"{}\", \"{}\")", R::ID_FIELD, tenant),
+                            authorized.select([R::ID_FIELD, tenant]).to_sql()?,
+                        ),
+                        None => (format!("\"{}\"", R::ID_FIELD), authorized.to_sql()?),
+                    };
+                    if execute_patch::<R>(tx, &target_key, &pre_sql, patch).await? != 1 {
+                        return Err(abort_with(404, "Resource not found"));
+                    }
+                    let post_sql = connection
+                        .table(R::TABLE)
+                        .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+                        .filter(lower(&connection, after.predicate()) & fence)
+                        .filter(target.as_ref().map(|guard| guard.expected.clone()))
+                        .select([R::ID_FIELD])
+                        .to_sql()?;
+                    if execute_select(tx, &post_sql).await?.len() != 1 {
+                        return Err(abort_with(403, "Mutation postcondition rejected"));
+                    }
+                    if let Some(target) = &target {
+                        if execute_select(tx, &target.check).await?.len() != 1 {
+                            return Err(abort_with(403, "Assignment target authorization changed"));
+                        }
+                        crate::audit::record_target(tx, boundary, target.identity).await?;
+                    }
+                    if let Some(action) = &self.duty {
+                        crate::duties::record(tx, boundary, context.actor(), id, action, revision)
+                            .await?;
+                    }
+                    Ok(())
+                },
+            )
+            .await
+    }
+}
+
+// Internal guard assembled exclusively from the validated destination
+// policy and the typed assignment mapping. Never accepts caller SQL.
+struct TargetGuard {
+    identity: EntityIdentity,
+    lock: db::Sql,
+    check: db::Sql,
+    expected: db::Condition,
+}
+
+/// Protected assignment of one resource to a separately authorized target.
+/// Both policies must belong to the same immutable Authority configuration
+/// and release. Source writable fields must be exactly the identity mapping.
+/// The destination may be a team, member, organization or any registered
+/// resource, with a native bigint or UUID ID.
+pub struct TargetAssignmentPolicy<R: Resource, T: Resource> {
+    source: MutationPolicy<R>,
+    target: VersionedPolicy<T>,
+    fields: TypedIdentityField<R>,
+}
+impl<R: Resource, T: Resource> TargetAssignmentPolicy<R, T> {
+    pub fn new(
+        source: MutationPolicy<R>,
+        target: VersionedPolicy<T>,
+        fields: TypedIdentityField<R>,
+    ) -> laravel::Result<Self> {
+        let a = source.before.authority();
+        let b = target.authority();
+        let (kind, bigint, uuid) = fields.columns();
+        if !std::sync::Arc::ptr_eq(&a.registry, &b.registry)
+            || a.connection != b.connection
+            || source.before.version() != target.version()
+            || source.writable != BTreeSet::from([kind, bigint, uuid])
+            || source.writable.len() != 3
+            || !valid_column::<R>(kind, Kind::Text)
+            || !valid_column::<R>(bigint, Kind::Integer)
+            || !valid_column::<R>(uuid, Kind::Uuid)
+        {
+            return Err(abort_with(422, "Invalid target assignment configuration"));
+        }
+        Ok(Self {
+            source,
+            target,
+            fields,
+        })
+    }
+
+    /// The caller selects a native target ID, never a boundary, type tag or
+    /// SQL patch. The host verifier checks current actor, target lifecycle,
+    /// membership and any additional constraints on this exact change.
+    /// The source and target predicates are evaluated on the same writer
+    /// under the existing root transaction/revision contract. The target row
+    /// is locked, and the final assigned identity and live target access are
+    /// rechecked before commit.
+    pub async fn assign<F>(
+        &self,
+        context: &AuthorizationContext,
+        id: ResourceId<R>,
+        target_id: ResourceId<T>,
+        verify: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(
+            &mut AnyTransaction<'_>,
+            &AuthorizationContext,
+            ResourceId<R>,
+            EntityIdentity,
+        ) -> laravel::Result<bool>,
+    {
+        let authority = self.source.before.authority();
+        authority.validate_context(context)?;
+        let boundary = context.boundary();
+        let identity = authority
+            .registry()
+            .resolve(
+                boundary,
+                T::AUTHORITY_KEY,
+                SecurityId::from_identifier(target_id.value())
+                    .map_err(|_| abort_with(422, "Invalid target ID"))?,
+            )
+            .map_err(|_| abort_with(403, "Invalid target identity"))?;
+        let (kind, bigint, uuid) = self.fields.columns();
+        let (native_bigint, native_uuid) = match identity.id() {
+            SecurityId::BigInt(id) => (Some(id), None),
+            SecurityId::Uuid(id) => (None, Some(id)),
+        };
+        // Only this internal path can clear the other native ID slot.
+        let patch = MutationPatch::<R>::new()
+            .insert(
+                kind,
+                Kind::Text,
+                db::Value::Text(Some(identity.entity_type().into())),
+            )?
+            .insert(bigint, Kind::Integer, db::Value::BigInteger(native_bigint))?
+            .insert(uuid, Kind::Uuid, db::Value::Uuid(native_uuid))?;
+        let connection = authority.connection(boundary)?;
+        let plan = self.target.bind(context)?;
+        let query = connection
+            .table(T::TABLE)
+            .filter(col(T::ID_FIELD).eq(value_expr(target_id.value().as_value())))
+            .filter(lower(&connection, plan.predicate()))
+            .select([T::ID_FIELD]);
+        let guard = TargetGuard {
+            identity,
+            lock: query.clone().lock_for_update().to_sql()?,
+            check: query.to_sql()?,
+            expected: identity_condition(kind, bigint, uuid, identity),
+        };
+        self.source
+            .update_inner(context, id, patch, Some(guard), async move |tx, ctx| {
+                verify(tx, ctx, id, identity).await
+            })
+            .await
     }
 }
 

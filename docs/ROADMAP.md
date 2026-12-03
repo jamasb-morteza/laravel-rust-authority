@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Persistent dynamic schema registry, arbitrary dynamic storage, object-specific permissions, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Persistent dynamic schema registry, arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -63,7 +63,7 @@ release; never reset a host database automatically.
 | B10.03 | Resource without tenant column or explicit native tenant field; shared IR; passed |
 | B10.04 | Boundary-qualified initial metadata and revisions; fresh install passed |
 | B10.05 | All four existing models and direct permissions work without tenancy and in shared-DB tenant mode; tested |
-| B10.06 | AND-only static scope narrowing implemented; registered organizational/workspace/project scopes pending |
+| B10.06 | AND-only static narrowing and graph/native-FK organizational predicates implemented; advanced scope registry pending |
 | B10.07 | Explicit named connection, actor/principal cache keys, revision/transaction and durable change audit; distributed invalidation pending |
 | B10.08 | Live PostgreSQL no-tenant-column, tenant isolation, mixed type IDs and explicit routing tests passed; broader concurrency/security gates pending |
 | B10.09 | Provider-specific/schema-per-tenant/database-per-tenant adapters; pending |
@@ -207,3 +207,25 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - See DYNAMIC-DUTIES.md and DYNAMIC-SCHEMAS.md. Next: AUTH-F05
   organizational scopes and AUTH-F06 target scopes, with verified host
   context/lifecycle as a shared prerequisite.
+
+## Organizational and target authorization (2026-12-04)
+
+- AUTH-F05: initial composable direct/inherited relationship predicates
+  in the existing IR; use Require to restrict existing permissions.
+  Typed native FK and single-kind morph target mapping, registered alias
+  and kind validation, shared SQL lowering, versioned read, field and
+  mutation integration. Nested teams/departments modeled via the existing
+  bounded userset graph. No fixed tenant or organization model. Advanced
+  mixed-kind FK mapping, scoped role assignment and organization registry
+  remain pending.
+- AUTH-F06: initial protected single-record target assignment across
+  registered resource types. Separate source and destination policies,
+  same Authority instance/release/connection, internal typed identity
+  patch, source/destination row locks, post-state identity and live target
+  revalidation, same audit/revision transaction. Bigint/UUID target
+  transitions, denied/foreign/inactive target, rejected source/host verifier,
+  revocation and Standalone tested. General multi-target, bulk, moves,
+  create/delete, contextual and administrative target restrictions pending.
+- See ORGANIZATIONAL-AND-TARGET-SCOPES.md and ADR 0015. Next:
+  AUTH-B02 advanced verified authorization context and host lifecycle,
+  then persistent dynamic schema registry and parser.

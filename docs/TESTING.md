@@ -103,3 +103,17 @@ cover inactive rules, bounded depth/size, duplicate mappings, invalid
 fields, unknown principal, standalone tenant operand, and owned text.
 Standalone UUID resources and polymorphic owner shape are tested in the
 integration suite. No large-history performance or fuzz claim.
+
+
+## Organizational and target scope regression
+
+Core: external relationship constraint indeterminate without facts, no
+implicit Allow, invalid relation and normalized-away external plan fencing.
+PostgreSQL: RBAC intersected with nested team/assigned OR, distinct
+polymorphic identities, unscoped/missing permission denial, graph revoke
+and stale scope, explicit Deny and unsupported delegation constraints,
+typed morph FK correlation, unregistered mapping rejection, independent
+field projection, source/target/host verifier denial, inactive and
+foreign-tenant destinations, bigint/UUID target slot switching, target
+audit, same-release requirement and Standalone UUID source/actor.
+No independent review or large-graph benchmark claim.

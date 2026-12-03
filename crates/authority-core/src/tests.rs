@@ -851,3 +851,35 @@ fn conventional_morph_pair_matches_entity_type_and_native_id() {
             .allowed()
     );
 }
+
+#[test]
+fn relationship_constraints_are_external_and_do_not_create_allow() {
+    let ctx = context();
+    let required = vec![Rule::<File>::require(
+        Ability::View,
+        TypedExpr::related("team"),
+    )];
+    let row = Row::from([("id", Value::Integer(1)), ("tenant_id", Value::Integer(1))]);
+    let plan = compile(&ctx, Ability::View, &required).unwrap();
+    assert!(plan.requires_permission_state());
+    assert!(!plan.check(&row).allowed());
+    let mut with_allow = required;
+    with_allow.push(Rule::allow(Ability::View, TypedExpr::always()));
+    let plan = compile(&ctx, Ability::View, &with_allow).unwrap();
+    assert_eq!(plan.check(&row), Decision::Indeterminate);
+    let folded = compile::<File>(
+        &ctx,
+        Ability::View,
+        &[Rule::allow(
+            Ability::View,
+            TypedExpr::always().or(TypedExpr::related("team")),
+        )],
+    )
+    .unwrap();
+    assert!(folded.requires_permission_state());
+    let invalid = ValidatedPolicy::<File>::new(vec![Rule::require(
+        Ability::View,
+        TypedExpr::related("bad;sql"),
+    )]);
+    assert!(invalid.is_err());
+}
