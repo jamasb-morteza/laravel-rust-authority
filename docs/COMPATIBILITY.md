@@ -3,3 +3,12 @@ Development host: Rust/Cargo 1.100.1, Laravel CLI 0.4.0, installed framework 0.1
 (MIT; requires Rust 1.99). Pin =0.1.5 until API compatibility is tested.
 Disable framework default Inertia/template features; enable database-postgres.
 Dependency license/security transitive audit and MSRV CI remain pending.
+
+Phase B API change: Resource requires associated Id, Tenant and Principal
+types. Context is generic; existing i64-only resources should use i64 for all
+three. AuthorizedQuery::ids_after returns Vec<R::Id>. The additional UUID
+dependency resolves to uuid 1.29.3 in the lockfile (MIT OR Apache-2.0, crate
+MSRV 1.89, reviewed installed manifest; full transitive audit still pending).
+Laravel 0.1.5 native UUID binding and Decode verified in installed source and
+PostgreSQL 18.7 integration. Core-only builds do not require Laravel.
+Migration 000002 requires a coordinated upgrade; see DATA-MODEL.md.

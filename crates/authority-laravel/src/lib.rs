@@ -1,6 +1,8 @@
 //! Native Laravel 0.1.5 query lowering.
 #![forbid(unsafe_code)]
-use authority_core::{Plan, Predicate, Resource, ResourceId, Value};
+use authority_core::{
+    BoundOperand, Compare, Identifier, Plan, Predicate, Resource, ResourceId, Value,
+};
 use authority_relational::ReadScope;
 use laravel::container::Registrar;
 use laravel::db::{self, Builder, Condition, col, expr};
@@ -24,11 +26,31 @@ impl Authority {
         query(plan)
     }
 }
+fn value_expr(v: Value) -> db::Expr {
+    match v {
+        Value::Integer(v) => expr(v),
+        Value::Boolean(v) => expr(v),
+        Value::Uuid(v) => expr(v),
+    }
+}
 fn lower(p: &Predicate) -> Condition {
     match p {
         Predicate::Constant(v) => expr(1_i64).eq(if *v { 1_i64 } else { 0_i64 }),
-        Predicate::Eq(n, Value::Integer(v)) => col(n).eq(*v),
-        Predicate::Eq(n, Value::Boolean(v)) => col(n).eq(*v),
+        Predicate::Compare(n, op, rhs) => {
+            let lhs = col(n);
+            let rhs = match rhs {
+                BoundOperand::Value(v) => value_expr(*v),
+                BoundOperand::Field(n) => col(n),
+            };
+            match op {
+                Compare::Eq => lhs.eq(rhs),
+                Compare::Ne => lhs.ne(rhs),
+                Compare::Lt => lhs.lt(rhs),
+                Compare::Le => lhs.le(rhs),
+                Compare::Gt => lhs.gt(rhs),
+                Compare::Ge => lhs.ge(rhs),
+            }
+        }
         Predicate::All(ps) => db::all(ps.iter().map(lower)),
         Predicate::Any(ps) => db::any(ps.iter().map(lower)),
         Predicate::Not(p) => !lower(p),
@@ -47,7 +69,7 @@ impl<R: Resource> AuthorizedQuery<R> {
     pub async fn contains(&self, id: ResourceId<R>) -> laravel::Result<bool> {
         self.builder
             .clone()
-            .filter(col(R::ID_FIELD).eq(id.value()))
+            .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
             .exists()
             .await
     }
@@ -61,8 +83,11 @@ impl<R: Resource> AuthorizedQuery<R> {
         &self,
         after: Option<ResourceId<R>>,
         limit: u64,
-    ) -> laravel::Result<Vec<i64>> {
-        let condition = after.map(|id| col(R::ID_FIELD).gt(id.value()));
+    ) -> laravel::Result<Vec<R::Id>>
+    where
+        R::Id: db::Decode,
+    {
+        let condition = after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value())));
         self.builder
             .clone()
             .filter(condition)

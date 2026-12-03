@@ -1,8 +1,9 @@
 # Semantics
-Mandatory tenant equality AND at least one allow AND no matching deny.
+Mandatory tenant equality AND at least one allow AND no matching deny
+AND all applicable required constraints.
 No policies or no allow = deny; explicit deny wins. Unknown/missing referenced
 fields, invalid schema and evaluation errors must never permit access.
-Initial slice supports required bigint and boolean fields; any missing or null
+Static schema supports required bigint, boolean and UUID fields; any missing or null
 referenced field is indeterminate in memory and filtered out in SQL, even under
 negation or a different matching branch. Empty all/any rejected at authoring.
 Trusted application context is an explicit integration boundary, not a credential.
@@ -15,3 +16,22 @@ closed). Current-state membership is a host responsibility. The core row
 evaluator is for trusted fixtures and static checks; persisted-resource
 authorization uses the relational path. Required SQL columns must have the
 declared PostgreSQL types. Keyset ID pagination requires unique IDs per tenant.
+
+Validation precedes binding, checks every rule (even other abilities) and
+limits resource fields (256), rules (256), AST/operand budget (1024) and
+depth (32). Empty conjunctions/disjunctions and empty sets are rejected;
+explicit constant true/false expressions are available. Equality/inequality
+supports bigint, boolean and UUID; ordering comparisons support bigint only.
+Same-kind field-to-field comparisons, trusted tenant/principal operands, and
+bounded literal membership are supported. All referenced fields (including
+right-hand field operands) must be present and correctly typed. This strict
+contract intentionally survives constant folding, flattened boolean groups
+and double-negation elimination. SQL NULL produces no access even in a
+logically irrelevant branch. Unsupported types and nullable/optional
+attribute semantics are future work, not approximated.
+
+Internal explanation priority: missing/invalid attributes (indeterminate),
+tenant boundary, matching deny, failed mandatory constraint, no applicable
+allow, allowed. The explanation is a reason code, not a policy-level audit
+trace. Do not expose it directly to untrusted callers. Persisted resource
+checks remain authoritative SQL operations.

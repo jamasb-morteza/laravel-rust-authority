@@ -35,3 +35,23 @@ No feature is production-ready until all applicable gates pass.
 - AUTH-H01: experimental facade implemented, with core-only feature configuration.
 - AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
 - First vertical slice is restricted to static ABAC/ownership and locked-resource denial, PostgreSQL revision fencing and transactional ownership revocation. Full RBAC/ReBAC/GBAC, production security and mutation authorization are not implemented.
+
+## Phase B / H04 progress (2026-12-03)
+- AUTH-B01/B02/B03: associated resource, tenant and principal IDs with native
+  i64/UUID representations; context and resource-branded IDs. Custom
+  representation mapping, guest/service/delegation identities, richer trusted
+  contextual attributes and non-tenant resources remain open.
+- AUTH-B04/B05/B07 and AUTH-H04: typed static DSL, bounded membership,
+  field-to-field and context comparisons, complete static policy validation
+  independent of context, normalization and immutable ValidatedPolicy.
+  Dynamic schemas, strings, decimals, time types and richer expressions remain.
+- AUTH-B06/B08: internal reason codes and non-overridable required constraints;
+  no per-policy matched IDs, obligations or audit traces yet.
+- AUTH-C05/C06, AUTH-D01/D02/D03/D05/D09: native UUID/integer SQL lowering,
+  typed pagination, 243-case live SQL equivalence fixture; migration upgrade.
+- AUTH-G02/G04/G10: type-tagged revision keys, upfront policy validation,
+  bigint and UUID revocation isolation verified. Distributed guarantees remain.
+- AUTH-L01/L02/L05: initial 12 unit, 4 compile-fail, 1 positive doctest, 1 provider and 1 live
+  PostgreSQL test. No production-readiness claim.
+- Next: authoritative RBAC/direct permissions with tenant-aware relational
+  EXISTS, then hierarchy, ReBAC and grants; keep the same validated plan.

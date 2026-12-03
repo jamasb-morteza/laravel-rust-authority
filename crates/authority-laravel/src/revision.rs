@@ -1,6 +1,8 @@
 //! Authoritative revision fencing and bounded immutable-plan caching.
 use crate::{AuthorizedQuery, query_on};
-use authority_core::{Context, Plan, Resource, Rule, TenantId, compile};
+use authority_core::{
+    Identifier, Plan, Resource, ResourceContext, Rule, TenantId, ValidatedPolicy, Value,
+};
 use laravel::{
     abort_with,
     db::{self, AnyTransaction, col, values},
@@ -23,13 +25,16 @@ struct State {
 pub struct RevisionStore;
 impl RevisionStore {
     /// Explicit provisioning; never replaces an existing revision.
-    pub async fn initialize_tenant(tenant: TenantId, policy_version: i64) -> laravel::Result<()> {
+    pub async fn initialize_tenant<I: Identifier>(
+        tenant: TenantId<I>,
+        policy_version: i64,
+    ) -> laravel::Result<()> {
         if policy_version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
         db::table(TABLE)
             .insert(values! {
-                tenant_id: tenant.0, policy_version: policy_version, revision: 0_i64
+                tenant_key: tenant.0.revision_key(), policy_version: policy_version, revision: 0_i64
             })
             .await?;
         Ok(())
@@ -38,13 +43,13 @@ impl RevisionStore {
     /// Increment the authoritative tenant revision and execute the trusted
     /// mutation in one native transaction. Failure rolls back both operations.
     /// No external side effects or cross-connection writes inside the callback.
-    pub async fn mutate<T, F>(tenant: TenantId, change: F) -> laravel::Result<T>
+    pub async fn mutate<I: Identifier, T, F>(tenant: TenantId<I>, change: F) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
         db::transaction(async move |tx| {
             let affected = db::table(TABLE)
-                .filter(col("tenant_id").eq(tenant.0))
+                .filter(col("tenant_key").eq(tenant.0.revision_key()))
                 .increment("revision", 1_i64)
                 .await?;
             if affected != 1 {
@@ -57,13 +62,16 @@ impl RevisionStore {
 
     /// Publish a strictly newer static policy version. Rollbacks must publish
     /// under a new version, not reuse an old version.
-    pub async fn publish(tenant: TenantId, version: i64) -> laravel::Result<()> {
+    pub async fn publish<I: Identifier>(tenant: TenantId<I>, version: i64) -> laravel::Result<()> {
         if version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
         Self::mutate(tenant, async |_| {
             let affected = db::table(TABLE)
-                .filter(col("tenant_id").eq(tenant.0) & col("policy_version").lt(version))
+                .filter(
+                    col("tenant_key").eq(tenant.0.revision_key())
+                        & col("policy_version").lt(version),
+                )
                 .update(values! { policy_version: version })
                 .await?;
             if affected != 1 {
@@ -77,8 +85,8 @@ impl RevisionStore {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
-    tenant: i64,
-    principal: i64,
+    tenant: Value,
+    principal: Value,
     revision: i64,
 }
 type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
@@ -94,7 +102,7 @@ type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
 pub struct VersionedPolicy<R: Resource> {
     version: i64,
     ability: R::Ability,
-    rules: Vec<Rule<R>>,
+    policy: ValidatedPolicy<R>,
     capacity: usize,
     cache: Mutex<Cache<R>>,
 }
@@ -108,20 +116,22 @@ impl<R: Resource> VersionedPolicy<R> {
         if version <= 0 || !(1..=4096).contains(&capacity) {
             return Err(abort_with(500, "Invalid authority cache configuration"));
         }
+        let policy = ValidatedPolicy::new(rules)
+            .map_err(|_| abort_with(500, "Invalid authorization policy"))?;
         Ok(Self {
             version,
             ability,
-            rules,
+            policy,
             capacity,
             cache: Mutex::new(VecDeque::new()),
         })
     }
 
-    pub async fn query(&self, context: &Context) -> laravel::Result<AuthorizedQuery<R>> {
+    pub async fn query(&self, context: &ResourceContext<R>) -> laravel::Result<AuthorizedQuery<R>> {
         let connection = db::default_connection()?;
         let state = connection
             .table(TABLE)
-            .filter(col("tenant_id").eq(context.tenant().0))
+            .filter(col("tenant_key").eq(context.tenant().0.revision_key()))
             .use_write_connection()
             .select(["policy_version", "revision"])
             .first::<State>()
@@ -129,8 +139,8 @@ impl<R: Resource> VersionedPolicy<R> {
             .filter(|s| s.policy_version == self.version && s.revision >= 0)
             .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
         let key = Key {
-            tenant: context.tenant().0,
-            principal: context.principal().0,
+            tenant: context.tenant().0.as_value(),
+            principal: context.principal().0.as_value(),
             revision: state.revision,
         };
         let cached = self.cache.lock().ok().and_then(|cache| {
@@ -142,10 +152,7 @@ impl<R: Resource> VersionedPolicy<R> {
         let plan = match cached {
             Some(plan) => plan,
             None => {
-                let plan = Arc::new(
-                    compile::<R>(context, self.ability, &self.rules)
-                        .map_err(|_| abort_with(500, "Invalid authorization policy"))?,
-                );
+                let plan = Arc::new(self.policy.bind(context, self.ability));
                 // A poisoned or unavailable local cache is a performance loss,
                 // never a reason to use an unchecked or stale plan.
                 if let Ok(mut cache) = self.cache.lock()
@@ -160,7 +167,7 @@ impl<R: Resource> VersionedPolicy<R> {
             }
         };
         let fence = db::exists(connection.table(TABLE).filter(
-            col("tenant_id").eq(key.tenant)
+            col("tenant_key").eq(context.tenant().0.revision_key())
                 & col("policy_version").eq(self.version)
                 & col("revision").eq(key.revision),
         ));

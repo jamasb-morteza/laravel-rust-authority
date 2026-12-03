@@ -6,3 +6,9 @@
 - Native PostgreSQL authorized read wrapper, async policy and service provider.
 - Native revision migration, bounded compiled-plan cache and transactional fencing.
 - Core, compile-fail, native provider and isolated live PostgreSQL integration tests.
+
+- Associated bigint/UUID identifier types, typed field DSL and immutable policy validation.
+- Mandatory constraints, bounded membership, ordered and field-to-field comparison,
+  normalization preserving required attributes, and internal decision reasons.
+- Forward revision-key migration, native UUID checks/keyset pagination, and 243-case
+  PostgreSQL equivalence fixture. Experimental breaking Resource trait change.

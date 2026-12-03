@@ -13,3 +13,14 @@ old-scope rejection and monotonic policy publication. The runner provisions
 and cleans up an isolated loopback PostgreSQL cluster; no application database
 is changed. Run `scripts/test-postgres.sh` (requires PostgreSQL server tools).
 No benchmarks or distributed concurrency test results yet.
+
+## Phase B expansion
+12 core unit tests, 4 compile-fail doctests, 1 positive doctest, 1 provider boot test, 1 live
+PostgreSQL integration test. Live fixture exercises 243 UUID deal rows
+covering tenant, owner, amount, stage and lock state combinations. Compare
+Rust evaluation against native SQL scope, count and every individual check;
+test UUID keyset paging, stale UUID revision fencing, bigint/UUID tenant
+separation and preservation of pre-existing revision values through the
+forward migration. Test incorrect field declaration, invalid inactive
+ability, ordered comparison type, unbounded list iterator and normalization
+with missing fields. No performance benchmarks or multi-process tests yet.

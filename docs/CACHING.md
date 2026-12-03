@@ -3,8 +3,12 @@
 Implemented: a bounded, process-local FIFO cache of immutable compiled predicates
 in a VersionedPolicy instance. The instance is scoped to one resource type,
 ability, application, static policy/schema release and compiler version. Keys
-include tenant, principal and authoritative revision. Capacity 1..4096; no final
+include typed tenant, typed principal and authoritative revision. Capacity 1..4096; no final
 decision cache, no secret keys, no async lock held across a database operation.
+
+The new adapter uses canonical type-tagged revision keys, so a bigint tenant
+and UUID tenant with similar numeric content remain distinct.
+The full immutable policy is validated when VersionedPolicy is constructed.
 
 Each query reads the tenant's version/revision from the writer and adds a
 same-statement EXISTS fence. A missing/mismatched version errors; a previously

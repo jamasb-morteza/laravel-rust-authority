@@ -18,3 +18,8 @@ to VersionedPolicy; writer connection, db::Condition and builder lowering;
 db::transaction for revision and business changes. Tested with PostgreSQL 18.7.
 Native cache/Redis, context resolver, model/field extensions, events, queue,
 scheduler, workflow and richer native configuration remain to be implemented.
+
+Phase B verification: native query Expr::eq/ne/lt/le/gt/ge, col-to-col
+comparisons and grouped conditions; native UUID values and Decode in pluck;
+native migration transaction preserves existing revision values. No raw
+policy SQL. Only the static forward schema migration uses raw PostgreSQL DDL.
