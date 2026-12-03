@@ -45,3 +45,19 @@ a grant, revocation and expiry during a real row-lock wait. These use public
 interfaces with a disposable PostgreSQL fixture and verify observable
 results through authorized reads. General mutation/transition/field
 semantics and independent review remain pending.
+
+
+## Administrative role and SoD regression tests
+
+Real PostgreSQL: no capability, unheld role, lost inherited role, exact
+capability scope, self and foreign target, failed host verification,
+stale policy version, direct Deny, protected assign/revoke, mode changes,
+approval required, approval-only initiator rejected, same actor/target
+approval rejected, independent approver, revoked approval authority,
+host approval consumption rollback, deleted actor/ID reuse, exact
+User/Contact identity separation, UUID/standalone actor, direct and
+inherited conflicts, intrinsically contradictory hierarchy, existing
+assignments on exclusion creation, conflict removal, reversed order,
+cross-boundary/self pair rejection, concurrent conflicting assignments
+and preservation of revision fence on failure. No large-scale graph
+or independent review claim.

@@ -16,6 +16,8 @@ tables, duplicated domain entity records, backfill or legacy path.
 | authority_principal_permissions | Same complete identity + permission, one Allow or Deny |
 | authority_role_inheritance | Direct DAG edges |
 | authority_role_closure | Transitive closure, min/max depth 0..16 |
+| authority_role_conflicts | Boundary + sorted mutually exclusive role pair |
+| authority_role_administrators | Boundary + complete actor identity + exact role; mutually exclusive Manage/ManageWithApproval/Approve mode |
 | authority_relationship_tuples | Typed direct subject (relation NULL) or userset (relation non-NULL), registered typed object |
 | authority_relationship_closure | Bounded typed userset implication closure |
 | authority_resource_grants | Independent grant ID, boundary, permission, native resource ID, typed subject/userset, effect, validity and revocation |
@@ -41,3 +43,10 @@ eligible type set must be a subset of the inherited role's. Unrestricted
 roles cannot inherit a restricted role. No implicit team-member role rights.
 Type restrictions are immutable; updates need a future explicit contract.
 Graph integrity is maintained by stores; direct SQL writes are unsupported.
+
+
+Role conflicts and administrator capabilities use composite boundary-qualified
+FKs; role deletion cascades them. Entity removal deletes that exact actor's
+capabilities along with assignments and other authorization facts. Assignment,
+hierarchy and conflict mutations use the same serialized revision contract.
+No package-owned approval workflow or audit store is introduced in this slice.

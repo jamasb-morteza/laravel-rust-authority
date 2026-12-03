@@ -422,6 +422,8 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
             | "authority_role_inheritance"
             | "authority_role_closure"
             | "authority_role_entity_types"
+            | "authority_role_conflicts"
+            | "authority_role_administrators"
             | "authority_relationship_tuples"
             | "authority_relationship_closure"
             | "authority_resource_grants"

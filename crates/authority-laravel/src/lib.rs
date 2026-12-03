@@ -10,12 +10,14 @@ use laravel::db::{self, Builder, Condition, col, expr};
 use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
+mod administration;
 mod fields;
 mod grants;
 mod mutation;
 mod rbac;
 mod relationships;
 mod revision;
+pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{GrantId, GrantStore, GrantTerms};
 pub use mutation::{MutationPatch, MutationPolicy};
@@ -130,6 +132,9 @@ impl Authority {
         RevisionStore::new(self.clone())
     }
 
+    pub fn role_administration(&self, version: i64) -> laravel::Result<RoleAdministration> {
+        RoleAdministration::new(self.clone(), version)
+    }
     pub fn rbac<R: Resource>(&self, catalog: authority_core::PermissionCatalog<R>) -> RbacStore<R> {
         RbacStore::new(self.clone(), catalog)
     }

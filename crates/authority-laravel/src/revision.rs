@@ -110,6 +110,8 @@ impl RevisionStore {
         let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
         self.mutate(boundary,async |tx| {
             require_identity(tx,boundary,identity,Eligibility::Any).await?;
+            db::query!(tx,"DELETE FROM authority_role_administrators WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
             db::query!(tx,"DELETE FROM authority_principal_roles WHERE boundary_key={boundary_key}
                 AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
             db::query!(tx,"DELETE FROM authority_principal_permissions WHERE boundary_key={boundary_key}
@@ -337,6 +339,7 @@ impl<R: Resource> VersionedPolicy<R> {
 pub(crate) enum Eligibility {
     Any,
     Principal,
+    Actor,
     RelationshipNode,
     Object,
 }
@@ -356,7 +359,8 @@ pub(crate) async fn require_identity(
         IdKind::BigInt => 1_i16,
         IdKind::Uuid => 2_i16,
     };
-    let principal = matches!(position, Eligibility::Principal);
+    let principal = matches!(position, Eligibility::Principal | Eligibility::Actor);
+    let actor = matches!(position, Eligibility::Actor);
     let node = matches!(position, Eligibility::RelationshipNode);
     let object = matches!(position, Eligibility::Object);
     let allowed = db::query!(
@@ -364,6 +368,7 @@ pub(crate) async fn require_identity(
         "SELECT EXISTS (SELECT 1 FROM authority_entity_types
         WHERE boundary_key={boundary_key} AND entity_type={entity_type} AND id_kind={kind}
         AND (NOT {principal} OR principal)
+        AND (NOT {actor} OR actor)
         AND (NOT {node} OR relationship_node)
         AND (NOT {object} OR resource OR relationship_node))"
     )

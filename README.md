@@ -123,6 +123,27 @@ The host supplies the trusted mutation ability, policy and current actor
 verification. See docs/MUTATION-AND-FIELD-POLICIES.md for the precise contract
 and limitations. No arbitrary query builder or detached mutation proof.
 
+## Administrative authorization and role separation
+
+Use Authority::role_administration(version) for request-facing role assignment
+and revocation. Trusted provisioning explicitly grants an actor authority
+for one role, optionally requiring an independent approver. The actor
+must currently hold that role and cannot assign it to itself or override
+direct denies. A trusted host verifier checks membership, target ownership,
+contextual scope and any operation-bound approval within the same transaction.
+
+~~~rust
+rbac.exclude_roles(boundary, maker, checker).await?;
+let admin = authority.role_administration(policy_version)?;
+admin.change(&ctx, RoleChange::Assign { principal: recipient, role: reader },
+    verify_actor_target_and_approval).await?;
+~~~
+
+Role exclusions apply to effective roles, including inheritance. Both
+assignment and graph changes are transactionally checked. Bootstrap and
+other trusted mutation stores are not request-facing administration APIs.
+See docs/ADMINISTRATION.md for modes, approval requirements and limitations.
+
 ## Verification
 
 ~~~sh

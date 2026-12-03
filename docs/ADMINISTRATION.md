@@ -1,0 +1,131 @@
+# Administrative authorization and separation of duties
+
+Status: initial AUTH-F10 and AUTH-E10 execution slice. This is not a general
+administrator policy language or a complete workflow/audit system.
+
+## Trusted provisioning and protected administration
+
+The host constructs Authority with its immutable registry, explicit boundary
+mode and named PostgreSQL connection. Existing RbacStore, RelationshipStore,
+GrantStore and RevisionStore methods are trusted maintenance/provisioning
+interfaces; do not expose them as raw request handlers. There is deliberately
+no implicit superuser, global bypass or emergency override.
+
+A trusted bootstrap establishes roles, permission catalogs and initial
+administrative capabilities. For ordinary role-assignment requests, use
+Authority::role_administration(version) and RoleAdministration::change.
+The protected interface exposes only the typed RoleChange::Assign and
+RoleChange::Revoke operations. It cannot change role definitions, permission
+facts, relationships, grants, exclusions or administrator capabilities.
+
+A capability is exact boundary + actor entity alias + native actor ID +
+RoleId. It is not inherited, delegated or implied by an ordinary role.
+Bootstrap/maintenance can set or replace one of three mutually exclusive
+modes for that actor and role via RbacStore::grant_role_administration:
+
+| Mode | Allowed |
+| --- | --- |
+| Manage | Initiate assignment or revocation after current host verification |
+| ManageWithApproval | Initiate only with independent approval |
+| Approve | Approve only; cannot initiate the change |
+
+The mode applies to a particular actor/role pair, not every administrator
+of that role. A host requiring universal approval must never provision
+Manage for that role. RoleAdminMode is a typed enum, not a privilege rank.
+
+For both initiator and approver the package also requires the exact role
+to be currently held (directly or through role closure), registered actor
+eligibility, eligible role types, and no direct Deny for any permission
+from that role's effective permission set. This is deliberately conservative:
+an equivalent set of direct permissions without holding the role does not
+satisfy this condition. It prevents assigning a role not held by the actor
+but does not prove a comparison of all contextual ABAC/ReBAC/GBAC resource
+rights. The host verifier must enforce contextual attenuation and any
+additional target or organization limits. No numerical privilege hierarchy.
+
+~~~rust
+// Trusted provisioning, not a request path.
+rbac.grant_role_administration(
+    boundary, manager, reader, RoleAdminMode::ManageWithApproval
+).await?;
+rbac.grant_role_administration(
+    boundary, approver, reader, RoleAdminMode::Approve
+).await?;
+
+// Host has verified the current actor and prepares a trusted verifier.
+let admin = authority.role_administration(policy_version)?;
+admin.change(
+    &context,
+    RoleChange::Assign { principal: recipient, role: reader },
+    verify_current_actor_target_and_approval,
+).await?;
+~~~
+
+The verifier receives the same native transaction, verified context and
+exact typed change. It must revalidate current authentication, membership,
+target existence and status, contextual authorization, and independence
+of real actors (including controlled identities or aliases representing
+the same person). Its return is RoleAdminDecision::Denied, Verified, or
+ApprovedBy(AuthorizationContext). The latter must come from a host-verified,
+operation-bound, current approval, not a client-supplied approver ID.
+The package checks boundary, distinct actor/target/approver identities,
+exact approval capability and current held role/direct-deny state.
+Approval record creation, expiry, replay prevention and consumption are
+host-owned; the callback may atomically consume that record in the same
+transaction. It must not change authorization facts or perform external
+effects. If any later check fails, approval consumption and role change
+roll back together.
+
+Every protected change acquires the boundary revision lock, requires a root
+READ COMMITTED transaction and matching published policy version, checks
+current authority and host verification, and calls the same role assignment
+implementation used by maintenance. No detached capability proof escapes.
+Self-assignment/revocation is rejected. Revoking a role/capability or
+deleting an actor invalidates later guarded changes; deleting a role cascades
+its administrator capabilities. Failed checks roll back the revision too.
+
+## Static separation of duties
+
+Trusted configuration declares a symmetric pair of mutually exclusive roles
+with RbacStore::exclude_roles(boundary, role_a, role_b). Each pair is stored
+once with sorted RoleIds. Self-conflicts and cross-boundary roles are invalid.
+Removing the pair via remove_role_exclusion is trusted maintenance.
+
+The effective role set of a complete polymorphic principal includes all
+assigned roles and inherited descendants. A pair cannot coexist in this set.
+A role hierarchy also may not imply both roles even if no principal
+currently holds that ancestor. Exclusion creation checks existing state;
+inheritance insertion checks the resulting closure and all affected
+assignments. Assignment checks just the target's effective role set.
+Violations reject the transaction rather than silently dropping a role.
+Revocation and deletion only reduce effective role sets; deleting roles
+cascades exclusions. All these writes serialize through the same revision
+row, preventing concurrent conflicting assignments from both committing.
+
+~~~rust
+rbac.exclude_roles(boundary, invoice_maker, invoice_checker).await?;
+~~~
+
+This is static pairwise role separation, not a general cardinality or
+permission/action-level constraint language. Direct permissions, grants,
+and relations are not themselves role assignments. The host must enforce
+workflow and resource-level SoD separately; two aliases controlled by one
+person are not automatically linked by the identity registry.
+
+## Native integration and remaining gates
+
+Uses the existing native Laravel named connection, transaction, bound
+query macros, registered types and revision fencing. The typed command,
+mode and verifier result constrain the protected interface; PostgreSQL
+uses indexed set-based closure/assignment joins with no graph traversal on
+the resource-read hot path. The constraint-insertion and hierarchy check
+can examine the entire boundary; large-graph performance is not yet
+benchmarked. No new dependency, compatibility schema or parallel engine.
+
+Pending F10: protected administration for role definitions, direct/role
+permissions, relationship/grant facts, policy/schema publication and
+contextual effective-authority comparison. Pending E10: general multi-role
+cardinality constraints, per-resource action separation, package-owned
+approval workflow and cross-identity real-person resolution. Durable
+administrative audit, denial audit and event integration belong to I06/I07.
+No independent security review or production-readiness claim.

@@ -6,6 +6,6 @@ pub use authority_laravel::{
     Authority, AuthorityServiceProvider, AuthorizedQuery, FieldReadPolicy, GrantId, GrantStore,
     GrantTerms, MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH, MutationPatch, MutationPolicy,
     RbacStore, ReadableAttribute, RelationshipStore, RelationshipSubject, RevisionStore, Role,
-    RoleId, VersionedPolicy,
+    RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange, RoleId, VersionedPolicy,
 };
 pub use authority_relational::ReadScope;

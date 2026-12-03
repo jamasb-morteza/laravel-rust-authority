@@ -2180,6 +2180,382 @@ async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
     Ok(())
 }
 
+// Public seams: role conflicts and guarded administration share the
+// existing RBAC store, writer transaction and full polymorphic identity.
+async fn administration_and_duties() -> laravel::Result<()> {
+    use authority_laravel::{RoleAdminDecision, RoleAdminMode, RoleChange};
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let catalog =
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap();
+    let rbac = authority.rbac(catalog.clone());
+    rbac.provision(b).await?;
+    let admin = authority.role_administration(2)?;
+    let maker = rbac.create_role(b, "sod_maker").await?;
+    let checker = rbac.create_role(b, "sod_checker").await?;
+    let parent = rbac.create_role(b, "sod_parent").await?;
+    rbac.grant_role_permission(b, maker, Ability::View).await?;
+    rbac.exclude_roles(b, maker, checker).await?;
+    let actor = principal(b, 8801_i64);
+    let target = principal(b, 8802_i64);
+    let contact = entity(b, "contact", 8802_i64);
+    let ctx = verified_context(b, actor);
+    let approve = async |_: &mut db::AnyTransaction<'_>,
+                         _: &AuthorizationContext,
+                         _: RoleChange| Ok(RoleAdminDecision::Verified);
+    let assign = RoleChange::Assign {
+        principal: target,
+        role: maker,
+    };
+    assert!(admin.change(&ctx, assign, approve).await.is_err());
+    rbac.grant_role_administration(b, actor, maker, RoleAdminMode::Manage)
+        .await?;
+    // Explicit admin capability alone is not a right to assign an unheld role.
+    assert!(admin.change(&ctx, assign, approve).await.is_err());
+    rbac.assign_role(b, actor, maker).await?;
+    assert!(
+        admin
+            .change(
+                &ctx,
+                RoleChange::Assign {
+                    principal: actor,
+                    role: maker
+                },
+                approve
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(
+                &ctx,
+                RoleChange::Assign {
+                    principal: principal(boundary(2_i64), 8802_i64),
+                    role: maker
+                },
+                approve
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(&ctx, assign, async |_, _, _| Ok(RoleAdminDecision::Denied))
+            .await
+            .is_err()
+    );
+    let policy = authority.policy_with_permissions(2, Ability::View, vec![], catalog, 4)?;
+    assert_eq!(
+        policy
+            .query(&verified_context(b, target))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    admin.change(&ctx, assign, approve).await?;
+    assert!(
+        policy
+            .query(&verified_context(b, target))
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    assert_eq!(
+        policy
+            .query(&verified_context(b, contact))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    // Holding the requested role through inheritance is sufficient, but
+    // administration capability is not inherited to other role IDs.
+    let senior = rbac.create_role(b, "sod_senior").await?;
+    rbac.inherit_role(b, senior, maker).await?;
+    rbac.assign_role(b, actor, senior).await?;
+    rbac.revoke_role(b, actor, maker).await?;
+    assert!(
+        admin
+            .change(
+                &ctx,
+                RoleChange::Assign {
+                    principal: target,
+                    role: senior
+                },
+                approve
+            )
+            .await
+            .is_err()
+    );
+    admin.change(&ctx, assign, approve).await?;
+    rbac.revoke_role(b, actor, senior).await?;
+    assert!(admin.change(&ctx, assign, approve).await.is_err());
+    rbac.assign_role(b, actor, maker).await?;
+    // Effective-role conflicts include hierarchy, not just assigned role IDs.
+    assert!(rbac.assign_role(b, target, checker).await.is_err());
+    rbac.inherit_role(b, parent, checker).await?;
+    assert!(rbac.assign_role(b, target, parent).await.is_err());
+    rbac.assign_role(b, contact, parent).await?;
+    assert!(rbac.inherit_role(b, parent, maker).await.is_err());
+    // Inserting a conflict after assignments must also roll back.
+    let extra = rbac.create_role(b, "sod_extra").await?;
+    rbac.assign_role(b, target, extra).await?;
+    assert!(rbac.exclude_roles(b, maker, extra).await.is_err());
+    let old = policy.query(&verified_context(b, target)).await?;
+    rbac.deny_direct_permission(b, actor, Ability::View).await?;
+    assert!(
+        admin
+            .change(
+                &ctx,
+                RoleChange::Revoke {
+                    principal: target,
+                    role: maker
+                },
+                approve
+            )
+            .await
+            .is_err()
+    );
+    rbac.revoke_direct_permission(b, actor, Ability::View)
+        .await?;
+    admin
+        .change(
+            &ctx,
+            RoleChange::Revoke {
+                principal: target,
+                role: maker,
+            },
+            approve,
+        )
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(
+        policy
+            .query(&verified_context(b, target))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    rbac.revoke_role_administration(b, actor, maker).await?;
+    assert!(admin.change(&ctx, assign, approve).await.is_err());
+    let concurrent = principal(b, 8803_i64);
+    let (a, c) = tokio::join!(
+        rbac.assign_role(b, concurrent, maker),
+        rbac.assign_role(b, concurrent, checker)
+    );
+    assert_ne!(a.is_ok(), c.is_ok());
+    // Four-eyes mode: approval must be separate, current and exactly scoped.
+    let approver = principal(b, 8804_i64);
+    let approver_ctx = verified_context(b, approver);
+    rbac.assign_role(b, approver, maker).await?;
+    rbac.grant_role_administration(b, actor, maker, RoleAdminMode::ManageWithApproval)
+        .await?;
+    rbac.grant_role_administration(b, approver, maker, RoleAdminMode::Approve)
+        .await?;
+    assert!(admin.change(&ctx, assign, approve).await.is_err());
+    assert!(
+        admin
+            .change(&ctx, assign, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(ctx)
+            ))
+            .await
+            .is_err()
+    );
+    assert!(admin.change(&approver_ctx, assign, approve).await.is_err());
+    assert!(
+        admin
+            .change(&ctx, assign, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(verified_context(b, target))
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        authority
+            .role_administration(1)?
+            .change(&ctx, assign, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(approver_ctx)
+            ))
+            .await
+            .is_err()
+    );
+    // An approved but conflicting assignment must not commit or invalidate scopes.
+    let contact_assign = RoleChange::Assign {
+        principal: contact,
+        role: maker,
+    };
+    let prior = policy.query(&ctx).await?;
+    assert!(prior.contains(ResourceId::new(8)).await?);
+    let conn = db::default_connection()?;
+    conn.query("CREATE TABLE authority_test_role_approval (id BIGINT PRIMARY KEY, consumed BOOLEAN NOT NULL)")
+        .statement().await?;
+    conn.query("INSERT INTO authority_test_role_approval VALUES (1,false)")
+        .statement()
+        .await?;
+    let consume_approval =
+        async |tx: &mut db::AnyTransaction<'_>, _: &AuthorizationContext, _: RoleChange| {
+            let changed = tx
+            .query(
+                "UPDATE authority_test_role_approval SET consumed=true WHERE id=1 AND NOT consumed",
+            )
+            .update()
+            .await?;
+            Ok(if changed == 1 {
+                RoleAdminDecision::ApprovedBy(approver_ctx)
+            } else {
+                RoleAdminDecision::Denied
+            })
+        };
+    assert!(
+        admin
+            .change(&ctx, contact_assign, consume_approval)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        conn.query("SELECT consumed FROM authority_test_role_approval WHERE id=1")
+            .scalar::<bool>()
+            .await?,
+        Some(false)
+    );
+    assert!(
+        admin
+            .change(&ctx, contact_assign, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(approver_ctx)
+            ))
+            .await
+            .is_err()
+    );
+    assert!(prior.contains(ResourceId::new(8)).await?);
+    admin
+        .change(&ctx, assign, async |_, _, _| {
+            Ok(RoleAdminDecision::ApprovedBy(approver_ctx))
+        })
+        .await?;
+    assert!(
+        policy
+            .query(&verified_context(b, target))
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    let revoke = RoleChange::Revoke {
+        principal: target,
+        role: maker,
+    };
+    rbac.revoke_role_administration(b, approver, maker).await?;
+    assert!(
+        admin
+            .change(&ctx, revoke, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(approver_ctx)
+            ))
+            .await
+            .is_err()
+    );
+    // Removing an actor removes their capability even if the ID is reused.
+    authority
+        .revisions()
+        .remove_entity(actor, async |_| Ok(()))
+        .await?;
+    rbac.assign_role(b, actor, maker).await?;
+    rbac.grant_role_administration(b, approver, maker, RoleAdminMode::Approve)
+        .await?;
+    assert!(
+        admin
+            .change(&ctx, revoke, async |_, _, _| Ok(
+                RoleAdminDecision::ApprovedBy(approver_ctx)
+            ))
+            .await
+            .is_err()
+    );
+    // Exclusions are canonical and removable, including in the other order.
+    rbac.remove_role_exclusion(b, checker, maker).await?;
+    rbac.assign_role(b, target, checker).await?;
+    assert!(rbac.exclude_roles(b, maker, checker).await.is_err());
+    rbac.revoke_role(b, target, checker).await?;
+    // The failed addition left the previous state intact.
+    rbac.exclude_roles(b, checker, maker).await?;
+    assert!(rbac.assign_role(b, target, checker).await.is_err());
+    assert!(rbac.exclude_roles(b, maker, maker).await.is_err());
+    let other_role = rbac.create_role(boundary(2_i64), "sod_foreign").await?;
+    assert!(rbac.exclude_roles(b, maker, other_role).await.is_err());
+
+    // Independently configured standalone boundary with UUID administrator
+    // and bigint Contact as the target; no tenant columns or tenant model.
+    let standalone = BoundaryConfig::new("admin_standalone", "primary", BoundaryMode::Standalone)
+        .unwrap()
+        .resolve(None)
+        .unwrap();
+    let service = authority_for(standalone);
+    service.revisions().initialize(standalone, 1).await?;
+    let docs = PermissionCatalog::<StandaloneDocument>::new(vec![Permission::new(
+        Ability::View,
+        "documents.view",
+    )])
+    .unwrap();
+    let store = service.rbac(docs.clone());
+    store.provision(standalone).await?;
+    let reader = store.create_role(standalone, "doc_reader").await?;
+    let writer = store.create_role(standalone, "doc_writer").await?;
+    store
+        .grant_role_permission(standalone, reader, Ability::View)
+        .await?;
+    store.exclude_roles(standalone, reader, writer).await?;
+    let uuid_actor = principal(standalone, Uuid::from_u128(42));
+    let contact = entity(standalone, "contact", 42_i64);
+    let same_id_user = principal(standalone, 42_i64);
+    let service_ctx = verified_context(standalone, uuid_actor);
+    store.assign_role(standalone, uuid_actor, reader).await?;
+    store
+        .grant_role_administration(standalone, uuid_actor, reader, RoleAdminMode::Manage)
+        .await?;
+    let administration = service.role_administration(1)?;
+    let contact_change = RoleChange::Assign {
+        principal: contact,
+        role: reader,
+    };
+    assert!(
+        administration
+            .change(
+                &verified_context(standalone, same_id_user),
+                contact_change,
+                approve
+            )
+            .await
+            .is_err()
+    );
+    administration
+        .change(&service_ctx, contact_change, approve)
+        .await?;
+    let scope = service.policy_with_permissions(1, Ability::View, vec![], docs, 4)?;
+    assert!(
+        scope
+            .query(&verified_context(standalone, contact))
+            .await?
+            .contains(ResourceId::new(1))
+            .await?
+    );
+    assert_eq!(
+        scope
+            .query(&verified_context(standalone, same_id_user))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    assert!(
+        store
+            .assign_role(standalone, contact, writer)
+            .await
+            .is_err()
+    );
+    store.assign_role(standalone, same_id_user, writer).await?;
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -2343,6 +2719,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         RbacStore::new(bigint_authority(), catalog).provision(boundary(1_i64)).await?;
         assert_eq!(guarded.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         rbac_equivalence().await?;
+        administration_and_duties().await?;
         rebac_equivalence().await?;
         grant_equivalence().await?;
         Ok(())

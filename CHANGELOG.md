@@ -18,3 +18,8 @@
 - Initial AND-only scope composition, independent typed field reads and
   transactional single-row update with authoritative pre-state and static
   post-state rules; tenant-local IDs and grant expiry after row lock tested.
+
+- Initial protected role administration with current explicit actor/role
+  authority, held-role/direct-deny checks and independent approval modes.
+- Transactional static role exclusions including inherited roles and
+  concurrent assignment races; no separate compatibility schema.

@@ -1,6 +1,6 @@
 //! Tenant-scoped role and direct-permission administration.
 use crate::{
-    Authority,
+    Authority, RoleAdminMode,
     revision::{Eligibility, require_identity},
 };
 use authority_core::{
@@ -49,7 +49,7 @@ fn valid_role_key(value: &str) -> bool {
         })
 }
 
-async fn require_role(
+pub(crate) async fn require_role(
     tx: &mut AnyTransaction<'_>,
     boundary_key: &str,
     role_id: RoleId,
@@ -475,7 +475,7 @@ impl<R: Resource> RbacStore<R> {
                 )
                 .insert()
                 .await?;
-                Ok(())
+                check_all_role_conflicts(tx, &boundary_key).await
             })
             .await
     }
@@ -511,60 +511,128 @@ impl<R: Resource> RbacStore<R> {
             .await
     }
 
+    /// Trusted bootstrap/maintenance operation; request-facing code must use
+    /// RoleAdministration::change for administrator revalidation.
     pub async fn assign_role(
         &self,
         tenant: AuthorizationBoundary,
         principal: EntityIdentity,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let boundary_key = tenant.key();
-        let principal_key = principal.id().key();
-        let principal_type = principal.entity_type();
-        let role_id = role.get();
-        self.authority.revisions().mutate(tenant, async |tx| {
-            require_identity(tx, tenant, principal, Eligibility::Principal).await?;
-            require_role(tx, &boundary_key, role).await?;
-            let eligible=db::query!(tx, "SELECT EXISTS (SELECT 1 FROM authority_roles r
-                WHERE r.boundary_key={boundary_key} AND r.id={role_id}
-                 AND (r.unrestricted OR EXISTS (SELECT 1 FROM authority_role_entity_types t
-                    WHERE t.boundary_key=r.boundary_key AND t.role_id=r.id AND t.entity_type={principal_type})))")
-                .scalar::<bool>().await?;
-            if eligible != Some(true) { return Err(abort_with(403,"Entity type is not eligible for this role")); }
-            db::query!(
-                tx,
-                "INSERT INTO authority_principal_roles (boundary_key, principal_type, principal_key, role_id)
-                 VALUES ({boundary_key}, {principal_type}, {principal_key}, {role_id})
-                 ON CONFLICT DO NOTHING"
-            )
-            .insert()
-            .await?;
-            Ok(())
-        })
-        .await
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                change_role(tx, tenant, principal, role, true).await
+            })
+            .await
     }
 
+    /// Trusted bootstrap/maintenance operation.
     pub async fn revoke_role(
         &self,
         tenant: AuthorizationBoundary,
         principal: EntityIdentity,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let boundary_key = tenant.key();
-        let principal_key = principal.id().key();
-        let principal_type = principal.entity_type();
-        let role_id = role.get();
         self.authority
             .revisions()
             .mutate(tenant, async |tx| {
-                require_identity(tx, tenant, principal, Eligibility::Principal).await?;
-                require_role(tx, &boundary_key, role).await?;
+                change_role(tx, tenant, principal, role, false).await
+            })
+            .await
+    }
+
+    /// Trusted bootstrap/maintenance ONLY. Never expose to an administrator
+    /// request or derive the authority from ordinary role assignment.
+    pub async fn grant_role_administration(
+        &self,
+        boundary: AuthorizationBoundary,
+        actor: EntityIdentity,
+        role: RoleId,
+        mode: RoleAdminMode,
+    ) -> laravel::Result<()> {
+        let key = boundary.key();
+        let principal_type = actor.entity_type();
+        let principal_key = actor.id().key();
+        let role_id = role.get();
+        let mode = mode.code();
+        self.authority.revisions().mutate(boundary,async |tx| {
+            require_identity(tx,boundary,actor,Eligibility::Actor).await?;
+            require_role(tx,&key,role).await?;
+            db::query!(tx,"INSERT INTO authority_role_administrators (boundary_key,principal_type,principal_key,role_id,mode)
+                VALUES ({key},{principal_type},{principal_key},{role_id},{mode})
+                ON CONFLICT (boundary_key,principal_type,principal_key,role_id) DO UPDATE SET mode=EXCLUDED.mode").insert().await?;
+            Ok(())
+        }).await
+    }
+
+    /// Trusted maintenance only. Revocation and revision commit together.
+    pub async fn revoke_role_administration(
+        &self,
+        boundary: AuthorizationBoundary,
+        actor: EntityIdentity,
+        role: RoleId,
+    ) -> laravel::Result<()> {
+        let key = boundary.key();
+        let principal_type = actor.entity_type();
+        let principal_key = actor.id().key();
+        let role_id = role.get();
+        self.authority
+            .revisions()
+            .mutate(boundary, async |tx| {
+                require_identity(tx, boundary, actor, Eligibility::Actor).await?;
+                require_role(tx, &key, role).await?;
                 db::query!(
                     tx,
-                    "DELETE FROM authority_principal_roles
-                 WHERE boundary_key = {boundary_key}
-                   AND principal_type = {principal_type}
-                   AND principal_key = {principal_key}
-                   AND role_id = {role_id}"
+                    "DELETE FROM authority_role_administrators
+                WHERE boundary_key={key} AND principal_type={principal_type}
+                  AND principal_key={principal_key} AND role_id={role_id}"
+                )
+                .statement()
+                .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Declare an unordered mutually exclusive role pair. Reject the entire
+    /// change if any current effective role set or role hierarchy conflicts.
+    /// This is trusted policy administration, not a delegated capability.
+    pub async fn exclude_roles(
+        &self,
+        boundary: AuthorizationBoundary,
+        left: RoleId,
+        right: RoleId,
+    ) -> laravel::Result<()> {
+        let (first, second) = ordered_pair(left, right)?;
+        let key = boundary.key();
+        self.authority.revisions().mutate(boundary,async |tx| {
+            require_role(tx,&key,left).await?;
+            require_role(tx,&key,right).await?;
+            db::query!(tx,"INSERT INTO authority_role_conflicts (boundary_key,first_role_id,second_role_id)
+                VALUES ({key},{first},{second}) ON CONFLICT DO NOTHING").insert().await?;
+            check_all_role_conflicts(tx,&key).await
+        }).await
+    }
+
+    /// Remove an exclusion pair through trusted configuration.
+    pub async fn remove_role_exclusion(
+        &self,
+        boundary: AuthorizationBoundary,
+        left: RoleId,
+        right: RoleId,
+    ) -> laravel::Result<()> {
+        let (first, second) = ordered_pair(left, right)?;
+        let key = boundary.key();
+        self.authority
+            .revisions()
+            .mutate(boundary, async |tx| {
+                require_role(tx, &key, left).await?;
+                require_role(tx, &key, right).await?;
+                db::query!(
+                    tx,
+                    "DELETE FROM authority_role_conflicts
+                WHERE boundary_key={key} AND first_role_id={first} AND second_role_id={second}"
                 )
                 .statement()
                 .await?;
@@ -730,4 +798,88 @@ impl<R: Resource> RbacStore<R> {
             })
             .await
     }
+}
+
+fn ordered_pair(left: RoleId, right: RoleId) -> laravel::Result<(i64, i64)> {
+    if left == right {
+        return Err(abort_with(422, "A role cannot conflict with itself"));
+    }
+    Ok((left.get().min(right.get()), left.get().max(right.get())))
+}
+
+/// Check all assignments after a hierarchy or policy change, including roles
+/// that would be intrinsically contradictory even before assignment.
+async fn check_all_role_conflicts(tx: &mut AnyTransaction<'_>, key: &str) -> laravel::Result<()> {
+    let conflict=db::query!(tx,"SELECT EXISTS (
+        SELECT 1 FROM authority_role_conflicts c
+        JOIN authority_role_closure l ON l.boundary_key=c.boundary_key AND l.descendant_role_id=c.first_role_id
+        JOIN authority_role_closure r ON r.boundary_key=c.boundary_key AND r.descendant_role_id=c.second_role_id
+        WHERE c.boundary_key={key} AND l.ancestor_role_id=r.ancestor_role_id
+        UNION ALL
+        SELECT 1 FROM authority_role_conflicts c
+        JOIN authority_role_closure l ON l.boundary_key=c.boundary_key AND l.descendant_role_id=c.first_role_id
+        JOIN authority_principal_roles a ON a.boundary_key=c.boundary_key AND a.role_id=l.ancestor_role_id
+        JOIN authority_role_closure r ON r.boundary_key=c.boundary_key AND r.descendant_role_id=c.second_role_id
+        JOIN authority_principal_roles b ON b.boundary_key=c.boundary_key AND b.role_id=r.ancestor_role_id
+            AND b.principal_type=a.principal_type AND b.principal_key=a.principal_key
+        WHERE c.boundary_key={key})").scalar::<bool>().await?;
+    if conflict != Some(false) {
+        return Err(abort_with(409, "Separation of duties conflict"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn change_role(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    principal: EntityIdentity,
+    role: RoleId,
+    assign: bool,
+) -> laravel::Result<()> {
+    let key = boundary.key();
+    let principal_type = principal.entity_type();
+    let principal_key = principal.id().key();
+    let role_id = role.get();
+    require_identity(tx, boundary, principal, Eligibility::Principal).await?;
+    require_role(tx, &key, role).await?;
+    if !assign {
+        db::query!(
+            tx,
+            "DELETE FROM authority_principal_roles
+            WHERE boundary_key={key} AND principal_type={principal_type}
+                AND principal_key={principal_key} AND role_id={role_id}"
+        )
+        .statement()
+        .await?;
+        return Ok(());
+    }
+    let eligible=db::query!(tx,"SELECT EXISTS (SELECT 1 FROM authority_roles r
+        WHERE r.boundary_key={key} AND r.id={role_id}
+        AND (r.unrestricted OR EXISTS (SELECT 1 FROM authority_role_entity_types t
+            WHERE t.boundary_key=r.boundary_key AND t.role_id=r.id AND t.entity_type={principal_type})))")
+        .scalar::<bool>().await?;
+    if eligible != Some(true) {
+        return Err(abort_with(403, "Entity type is not eligible for this role"));
+    }
+    db::query!(
+        tx,
+        "INSERT INTO authority_principal_roles (boundary_key,principal_type,principal_key,role_id)
+        VALUES ({key},{principal_type},{principal_key},{role_id}) ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    // Only the affected principal needs to be examined for assignment.
+    let conflict=db::query!(tx,"WITH effective AS (
+        SELECT DISTINCT c.descendant_role_id AS role_id
+        FROM authority_principal_roles a JOIN authority_role_closure c
+            ON c.boundary_key=a.boundary_key AND c.ancestor_role_id=a.role_id
+        WHERE a.boundary_key={key} AND a.principal_type={principal_type} AND a.principal_key={principal_key}
+    )
+    SELECT EXISTS (SELECT 1 FROM authority_role_conflicts c
+        JOIN effective l ON l.role_id=c.first_role_id JOIN effective r ON r.role_id=c.second_role_id
+        WHERE c.boundary_key={key})").scalar::<bool>().await?;
+    if conflict != Some(false) {
+        return Err(abort_with(409, "Separation of duties conflict"));
+    }
+    Ok(())
 }

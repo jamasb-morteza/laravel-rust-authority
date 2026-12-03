@@ -31,8 +31,8 @@ release; never reset a host database automatically.
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
-| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes | Rich policy expressions, declarative relation schema, delegated grants E08, separation of duties E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, admin authorization |
+| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions and independent role approval | Rich policy expressions, declarative relation schema, delegated grants E08, general action/cardinality SoD E10 |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role assignment administration | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation and monotonic policy version | Inspector/simulation, impact, audit/events/metrics/UI |
@@ -111,3 +111,30 @@ obsolete source or schemas.
 See docs/MUTATION-AND-FIELD-POLICIES.md. Next gate: verified context/lifecycle
 and trusted administrative mutation authorization; then separation of duties,
 dynamic schemas and bounded delegation with attenuation and revocation.
+
+
+## Administrative role assignment and separation of duties (2026-12-04)
+
+- AUTH-F10: partial, guarded exact-role assignment/revocation in the current
+  root writer transaction, explicit non-delegable actor/role capability,
+  held-role and direct-deny checks, self-change prevention, policy-version
+  verification and trusted host actor/target/approval validation. Explicit
+  Manage, ManageWithApproval and Approve modes; approval identity and role
+  authority independently rechecked. Bootstrap is separate trusted
+  maintenance. No user-facing role-definition, permission, relationship,
+  grant or policy-schema administration yet; contextual attenuation is
+  host-owned and durable audit remains pending.
+- AUTH-E10: static pairwise mutually exclusive effective roles implemented,
+  including transitive inheritance and existing assignments; symmetric
+  add/remove, transaction rollback, revision fencing and concurrent
+  assignment race tested. Initial independent four-eyes approval contract
+  tested; the approval workflow itself belongs to the host. Multi-role
+  cardinality, dynamic permission/action SoD and cross-alias person-level
+  separation pending.
+- Standalone with UUID administrator and bigint Contact, same-ID User
+  isolation, cross-tenant restrictions, capability revocation and actor
+  removal covered in PostgreSQL. No new dependency or migration version;
+  initial role hierarchy migration now contains the two needed tables.
+- See docs/ADMINISTRATION.md for semantics, trust boundary, and remaining
+  gates. Next: broader protected administration and verified context/lifecycle;
+  delegation must not bypass the same authority and revalidation rules.

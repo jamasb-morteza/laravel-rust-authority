@@ -110,6 +110,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_grants()
                 .with_relation("viewer"),
         ])?;
+        let _role_administration = authority
+            .role_administration(1)
+            .map_err(|e| format!("{e:?}"))?;
+        let _mode = RoleAdminMode::ManageWithApproval;
+        // Never treat client input as a verified approval or context.
+        let _decision = RoleAdminDecision::Denied;
         let _rbac = authority.rbac(catalog.clone());
         let _grants = authority.grants(catalog.clone());
         let _relations = authority.relationships();

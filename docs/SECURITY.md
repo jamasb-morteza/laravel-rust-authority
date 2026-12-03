@@ -49,3 +49,18 @@ only the authorized column. A denied field is not returned as SQL NULL.
 Static narrowing cannot widen a scope. Field inference via other host
 queries, general transitions, admin proof and broader concurrency remain
 unreviewed. See MUTATION-AND-FIELD-POLICIES.
+
+
+Guarded role administration is available through RoleAdministration only.
+It requires a current exact-role capability, current held-role state and
+no direct Deny of an inherited permission, matching published policy
+version and a same-transaction trusted host verifier. Self-change is
+rejected; approval-only actors cannot initiate changes and required
+approval must come from a distinct current actor with exact approval
+authority. Host verifies actual independence, target lifecycle, contextual
+attenuation and replay-resistant approval. The existing maintenance stores
+remain privileged and must not be used by untrusted request handlers.
+Static role exclusions apply to full effective role sets including closure
+and are transactionally enforced on assignment, edge addition and exclusion
+creation. No global numeric privilege rank or implicit administrator
+override. See ADMINISTRATION.md for scope and outstanding security gates.
