@@ -233,6 +233,54 @@ impl<R: Resource> VersionedPolicy<R> {
         })
     }
 
+    pub(crate) fn authority(&self) -> &Authority {
+        &self.authority
+    }
+    pub(crate) fn ability(&self) -> R::Ability {
+        self.ability
+    }
+    pub(crate) fn version(&self) -> i64 {
+        self.version
+    }
+    pub(crate) fn bind(&self, context: &AuthorizationContext) -> laravel::Result<Plan<R>> {
+        self.authority.validate_context(context)?;
+        match &self.permissions {
+            Some(catalog) => self
+                .policy
+                .bind_with_permissions(context, self.ability, catalog),
+            None => self.policy.bind_authorization(context, self.ability),
+        }
+        .map_err(|_| abort_with(403, "Invalid authorization boundary or policy"))
+    }
+
+    pub(crate) fn fence(
+        &self,
+        connection: &db::AnyConnection,
+        context: &AuthorizationContext,
+        revision: i64,
+    ) -> db::Condition {
+        let fence = db::exists(connection.table(TABLE).filter(
+            col("boundary_key").eq(context.boundary().key())
+                & col("policy_version").eq(self.version)
+                & col("revision").eq(revision),
+        ));
+        let actor = context.actor();
+        let kind = match actor.id().kind() {
+            IdKind::BigInt => 1_i16,
+            IdKind::Uuid => 2_i16,
+        };
+        let actor_fence = db::exists(
+            connection
+                .table("authority_entity_types")
+                .filter(col("boundary_key").eq(context.boundary().key()))
+                .filter(col("entity_type").eq(actor.entity_type()))
+                .filter(col("id_kind").eq(kind))
+                .filter(col("actor").eq(true))
+                .filter(col("principal").eq(true)),
+        );
+        fence & actor_fence
+    }
+
     pub async fn query(
         &self,
         context: &AuthorizationContext,
@@ -262,14 +310,7 @@ impl<R: Resource> VersionedPolicy<R> {
         let plan = match cached {
             Some(plan) => plan,
             None => {
-                let bound = match &self.permissions {
-                    Some(catalog) => {
-                        self.policy
-                            .bind_with_permissions(context, self.ability, catalog)
-                    }
-                    None => self.policy.bind_authorization(context, self.ability),
-                }
-                .map_err(|_| abort_with(403, "Invalid authorization boundary or policy"))?;
+                let bound = self.bind(context)?;
                 let plan = Arc::new(bound);
                 // A poisoned or unavailable local cache is a performance loss,
                 // never a reason to use an unchecked or stale plan.
@@ -284,27 +325,10 @@ impl<R: Resource> VersionedPolicy<R> {
                 plan
             }
         };
-        let fence = db::exists(connection.table(TABLE).filter(
-            col("boundary_key").eq(context.boundary().key())
-                & col("policy_version").eq(self.version)
-                & col("revision").eq(key.revision),
-        ));
-        let actor = context.actor();
-        let kind = match actor.id().kind() {
-            IdKind::BigInt => 1_i16,
-            IdKind::Uuid => 2_i16,
-        };
-        let actor_fence = db::exists(
-            connection
-                .table("authority_entity_types")
-                .filter(col("boundary_key").eq(context.boundary().key()))
-                .filter(col("entity_type").eq(actor.entity_type()))
-                .filter(col("id_kind").eq(kind))
-                .filter(col("actor").eq(true))
-                .filter(col("principal").eq(true)),
-        );
         let mut query = query_on(&connection, &plan);
-        query.builder = query.builder.filter(fence & actor_fence);
+        query.builder = query
+            .builder
+            .filter(self.fence(&connection, context, key.revision));
         Ok(query)
     }
 }

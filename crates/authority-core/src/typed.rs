@@ -75,6 +75,9 @@ impl<R: Resource, T: Attribute> TypedField<R, T> {
             _type: PhantomData,
         }
     }
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
     fn compare(self, op: Compare, rhs: Operand) -> TypedExpr<R> {
         TypedExpr::new(Expr::TypedCompare(self.name, T::KIND, op, rhs))
     }

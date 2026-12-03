@@ -14,3 +14,7 @@
 - Real PostgreSQL regression suite and independent Cargo consumer smoke.
 - Pre-release and incomplete; see docs/ROADMAP.md for remaining security,
   delegation, dynamic policy, mutation, distributed cache and release gates.
+
+- Initial AND-only scope composition, independent typed field reads and
+  transactional single-row update with authoritative pre-state and static
+  post-state rules; tenant-local IDs and grant expiry after row lock tested.

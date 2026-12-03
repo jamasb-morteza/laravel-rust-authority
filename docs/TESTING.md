@@ -31,3 +31,17 @@ Pending: full cross-model generated/property matrices, graph cardinality and
 stress, distributed/Redis, fuzz, RLS/pool, mutation/delegation, audit,
 provider/topology and independent security review. CI is configured; local
 test success is not a claim that hosted CI or production security passed.
+
+
+## Scope, field and mutation regression tests
+
+Same-context AND-only scope narrowing, wrong-context rejection, row/field
+intersection, nullable text projection, wrong field kind, typed patch
+compile failures, immutable identity keys, denied field writes, actor
+verification failure, absent/foreign/unauthorized row, rejected post-state
+rollback, old-scope invalidation, successful lock/unlock transition,
+tenant-local duplicate IDs, native bound owned text, direct Deny against
+a grant, revocation and expiry during a real row-lock wait. These use public
+interfaces with a disposable PostgreSQL fixture and verify observable
+results through authorized reads. General mutation/transition/field
+semantics and independent review remain pending.

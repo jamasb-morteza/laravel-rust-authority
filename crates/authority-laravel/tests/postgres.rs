@@ -1,7 +1,7 @@
 use authority_core::*;
 use authority_laravel::{
-    Authority, AuthorityServiceProvider, GrantStore, GrantTerms, RbacStore, RelationshipStore,
-    RelationshipSubject, RoleId, VersionedPolicy,
+    Authority, AuthorityServiceProvider, FieldReadPolicy, GrantStore, GrantTerms, MutationPatch,
+    MutationPolicy, RbacStore, RelationshipStore, RelationshipSubject, RoleId, VersionedPolicy,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::{
@@ -62,6 +62,7 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
     ];
     for (alias, id_kind) in [
         ("authority_test_files", IdKind::BigInt),
+        ("authority_test_composite_files", IdKind::BigInt),
         ("authority_test_deals", IdKind::Uuid),
         ("documents", IdKind::BigInt),
         ("team", IdKind::BigInt),
@@ -135,6 +136,7 @@ struct File {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ability {
     View,
+    Update,
 }
 impl Resource for File {
     type Ability = Ability;
@@ -1762,6 +1764,422 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     Ok(())
 }
 
+// Public API seam: narrowing cannot extend an authorized result set;
+// updates verify current membership and both state predicates atomically.
+async fn mutation_and_scope_equivalence() -> laravel::Result<()> {
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64));
+    let foreign = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64));
+    let owner = TypedField::<File, i64>::new("owner_id");
+    let locked = TypedField::<File, bool>::new("locked");
+    let id = TypedField::<File, i64>::new("id");
+    let access = authority.policy(2, Ability::View, rules(), 4)?;
+    let restriction = ValidatedPolicy::new(vec![Rule::allow(Ability::View, id.eq(8))]).unwrap();
+    let restriction = restriction.bind_authorization(&ctx, Ability::View).unwrap();
+    assert_eq!(
+        access
+            .query(&ctx)
+            .await?
+            .narrow(&restriction)?
+            .ids_after(None, 100)
+            .await?,
+        vec![8]
+    );
+    let wide = ValidatedPolicy::new(vec![Rule::allow(Ability::View, TypedExpr::always())]).unwrap();
+    let wrong = wide.bind_authorization(&foreign, Ability::View).unwrap();
+    assert!(access.query(&ctx).await?.narrow(&wrong).is_err());
+    let wide = wide.bind_authorization(&ctx, Ability::View).unwrap();
+    assert_eq!(
+        access
+            .query(&ctx)
+            .await?
+            .narrow(&wide)?
+            .ids_after(None, 100)
+            .await?,
+        vec![8]
+    );
+
+    // A row-readable ID must not reveal a field without its own policy.
+    let fields = FieldReadPolicy::new(
+        authority.policy(2, Ability::View, rules(), 4)?,
+        owner,
+        vec![Rule::allow(Ability::View, id.eq(1))],
+    )?;
+    assert_eq!(fields.read(&ctx, ResourceId::new(8)).await?, None);
+    let allowed_field = FieldReadPolicy::new(
+        authority.policy(2, Ability::View, rules(), 4)?,
+        owner,
+        vec![Rule::allow(Ability::View, id.eq(8))],
+    )?;
+    assert_eq!(
+        allowed_field.read(&ctx, ResourceId::new(8)).await?,
+        Some(Some(7))
+    );
+    assert_eq!(allowed_field.read(&ctx, ResourceId::new(2)).await?, None);
+    assert_eq!(allowed_field.read(&ctx, ResourceId::new(1)).await?, None);
+    assert_eq!(
+        allowed_field.page(&ctx, None, 100).await?,
+        vec![(8, Some(7))]
+    );
+    assert!(
+        FieldReadPolicy::new(
+            authority.policy(2, Ability::View, rules(), 4)?,
+            TypedField::<File, bool>::new("owner_id"),
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+        )
+        .is_err()
+    );
+    let mutation = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(
+                Ability::Update,
+                owner.eq(7).and(!locked.eq(true)),
+            )],
+            4,
+        )?,
+        &["owner_id", "locked"],
+        owner.eq(7),
+    )?;
+    assert!(MutationPatch::<File>::new().set(id, 99).is_err());
+    assert!(
+        MutationPatch::<File>::new()
+            .set(TypedField::<File, i64>::new("tenant_id"), 2)
+            .is_err()
+    );
+    assert!(
+        MutationPatch::<File>::new()
+            .set(TypedField::<File, bool>::new("owner_id"), true)
+            .is_err()
+    );
+    let old = access.query(&ctx).await?;
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(8),
+                MutationPatch::new().set(owner, 9)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(old.contains(ResourceId::new(8)).await?);
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(8),
+                MutationPatch::new().set(locked, true)?,
+                async |_, _| Ok(false)
+            )
+            .await
+            .is_err()
+    );
+    assert!(old.contains(ResourceId::new(8)).await?);
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(2),
+                MutationPatch::new().set(locked, true)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set(locked, true)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(99),
+                MutationPatch::new().set(locked, true)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    // Successful update invalidates an old scope and makes the locked row inaccessible.
+    mutation
+        .update(
+            &ctx,
+            ResourceId::new(8),
+            MutationPatch::new().set(locked, true)?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(access.query(&ctx).await?.count().await?, 0);
+    let unlock = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(
+                Ability::Update,
+                owner.eq(7).and(locked.eq(true)),
+            )],
+            4,
+        )?,
+        &["locked"],
+        !locked.eq(true),
+    )?;
+    assert!(
+        unlock
+            .update(
+                &ctx,
+                ResourceId::new(8),
+                MutationPatch::new().set(owner, 7)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    unlock
+        .update(
+            &ctx,
+            ResourceId::new(8),
+            MutationPatch::new().set(locked, false)?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert_eq!(
+        access.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![8]
+    );
+    Ok(())
+}
+
+struct CompositeFile;
+impl Resource for CompositeFile {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_composite_files";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "title",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+
+async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
+    let conn = db::default_connection()?;
+    conn.query(
+        "CREATE TABLE authority_test_composite_files (
+        tenant_id BIGINT NOT NULL, id BIGINT NOT NULL, title TEXT, locked BOOLEAN NOT NULL,
+        PRIMARY KEY(tenant_id,id))",
+    )
+    .statement()
+    .await?;
+    conn.query("INSERT INTO authority_test_composite_files VALUES (1,1,NULL,false),(2,1,'other tenant',false)").statement().await?;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64));
+    let foreign_b = boundary(2_i64);
+    let foreign = verified_context(foreign_b, principal(foreign_b, 7_i64));
+    let title = TypedField::<CompositeFile, &'static str>::new("title");
+    let locked = TypedField::<CompositeFile, bool>::new("locked");
+    let fields = FieldReadPolicy::new(
+        authority.policy(
+            2,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        title,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    let foreign_fields = FieldReadPolicy::new(
+        authority.policy(
+            1,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        title,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    assert_eq!(fields.read(&ctx, ResourceId::new(1)).await?, Some(None));
+    let edit = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, !locked.eq(true))],
+            4,
+        )?,
+        &["title"],
+        !locked.eq(true),
+    )?;
+    let text = "a quote ' and an SQL-looking string ; --";
+    edit.update(
+        &ctx,
+        ResourceId::new(1),
+        MutationPatch::new().set_text(title, text)?,
+        async |_, _| Ok(true),
+    )
+    .await?;
+    assert_eq!(
+        fields.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some(text.to_owned()))
+    );
+    assert_eq!(
+        foreign_fields.read(&foreign, ResourceId::new(1)).await?,
+        Some(Some("other tenant".to_owned()))
+    );
+    // A grant can authorize a mutation, but direct Deny and revocation
+    // must override it even when a caller retained an earlier read scope.
+    let catalog = PermissionCatalog::<CompositeFile>::new(vec![
+        Permission::new(Ability::Update, "composite.update").with_grants(),
+    ])
+    .unwrap();
+    let rbac = authority.rbac(catalog.clone());
+    rbac.provision(b).await?;
+    let grants = authority.grants(catalog.clone());
+    let subject = RelationshipSubject::principal(ctx.principal());
+    let grant = grants
+        .issue(
+            b,
+            ResourceId::new(1),
+            Ability::Update,
+            subject,
+            GrantTerms::allow(),
+        )
+        .await?;
+    let grant_edit = MutationPolicy::new(
+        authority.policy_with_permissions(2, Ability::Update, vec![], catalog, 4)?,
+        &["title"],
+        !locked.eq(true),
+    )?;
+    rbac.deny_direct_permission(b, ctx.principal(), Ability::Update)
+        .await?;
+    assert!(
+        grant_edit
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set_text(title, "denied")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fields.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some(text.to_owned()))
+    );
+    rbac.revoke_direct_permission(b, ctx.principal(), Ability::Update)
+        .await?;
+    grant_edit
+        .update(
+            &ctx,
+            ResourceId::new(1),
+            MutationPatch::new().set_text(title, "granted")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    grants.revoke(b, grant).await?;
+    assert!(
+        grant_edit
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set_text(title, "revoked")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fields.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some("granted".to_owned()))
+    );
+
+    // Time-based revocation is checked after a row lock wait, not just
+    // when the policy is bound or when the transaction begins.
+    let end = conn
+        .query("SELECT statement_timestamp()+interval '3 seconds'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    grants
+        .issue(
+            b,
+            ResourceId::new(1),
+            Ability::Update,
+            subject,
+            GrantTerms {
+                expires_at: Some(end),
+                ..GrantTerms::allow()
+            },
+        )
+        .await?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (verified_tx, verified_rx) = tokio::sync::oneshot::channel();
+    let (holder, attempt) = tokio::join!(
+        async {
+            conn.transaction(async |tx| {
+                tx.query("SELECT id FROM authority_test_composite_files WHERE tenant_id=1 AND id=1 FOR UPDATE")
+                    .select().await?;
+                ready_tx.send(()).unwrap();
+                verified_rx.await.unwrap();
+                db::query!(tx,"SELECT pg_sleep_until({end})").select().await?;
+                Ok(())
+            }).await
+        },
+        async {
+            ready_rx.await.unwrap();
+            grant_edit
+                .update(
+                    &ctx,
+                    ResourceId::new(1),
+                    MutationPatch::new().set_text(title, "expired")?,
+                    async |_, _| {
+                        verified_tx.send(()).unwrap();
+                        Ok(true)
+                    },
+                )
+                .await
+        }
+    );
+    holder?;
+    assert!(
+        attempt.is_err(),
+        "grant expiry during a row lock wait must reject the update"
+    );
+    assert_eq!(
+        fields.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some("granted".to_owned()))
+    );
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -1907,6 +2325,8 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(fresh.count().await?, 0);
         let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
+        mutation_and_scope_equivalence().await?;
+        tenant_local_ids_mutation_and_fields().await?;
         uuid_equivalence().await?;
         standalone_identity_equivalence().await?;
         // An unprovisioned mapped ability must not silently bypass its Deny

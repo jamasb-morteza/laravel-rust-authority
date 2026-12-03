@@ -10,11 +10,15 @@ use laravel::db::{self, Builder, Condition, col, expr};
 use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
+mod fields;
 mod grants;
+mod mutation;
 mod rbac;
 mod relationships;
 mod revision;
+pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{GrantId, GrantStore, GrantTerms};
+pub use mutation::{MutationPatch, MutationPolicy};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{RevisionStore, VersionedPolicy};
@@ -503,9 +507,23 @@ fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck)
 /// A plan is bound to a verified context; it is not a durable authorization proof.
 pub struct AuthorizedQuery<R: Resource> {
     builder: Builder,
+    context: authority_core::AuthorizationContext,
+    connection: db::AnyConnection,
     _resource: PhantomData<R>,
 }
 impl<R: Resource> AuthorizedQuery<R> {
+    /// AND a validated static plan onto the existing authorization scope.
+    /// No OR, raw SQL, new table, unscoped builder, or context replacement.
+    pub fn narrow(mut self, restriction: &Plan<R>) -> laravel::Result<Self> {
+        if restriction.context() != self.context || restriction.requires_permission_state() {
+            return Err(laravel::abort_with(422, "Invalid scope restriction"));
+        }
+        self.builder = self
+            .builder
+            .filter(lower(&self.connection, restriction.predicate()));
+        Ok(self)
+    }
+
     /// Authoritative single-resource existence and authorization check.
     pub async fn contains(&self, id: ResourceId<R>) -> laravel::Result<bool> {
         self.builder
@@ -574,6 +592,8 @@ impl<R: Resource> AuthorizedQuery<R> {
 fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> AuthorizedQuery<R> {
     let scope = ReadScope::new(plan);
     AuthorizedQuery {
+        context: plan.context(),
+        connection: connection.clone(),
         builder: connection
             .table(scope.table())
             .filter(lower(connection, scope.predicate()))

@@ -35,3 +35,17 @@ dynamic schemas, field/mutation/transition policies, delegation, relation
 schema and graph capacity controls, distributed cache, audit, RLS,
 property/fuzz/stress/benchmark, independent review and release validation.
 See THREAT-MODEL and ROADMAP. Never expose admin store APIs as raw HTTP CRUD.
+
+
+MutationPolicy is a separate trusted configuration; only its typed patch
+UPDATE path performs transaction-bound pre/post checks. It serializes
+authorization state, locks the row, rechecks permission in the write
+statement and rolls back on postcondition failure. It requires a trusted
+current actor verifier on the same root transaction, host lifecycle and
+lock discipline, unique resource keys per boundary and trusted triggers.
+Grant expiration is evaluated at the write statement, not commit.
+FieldReadPolicy intersects validated row and field predicates and projects
+only the authorized column. A denied field is not returned as SQL NULL.
+Static narrowing cannot widen a scope. Field inference via other host
+queries, general transitions, admin proof and broader concurrency remain
+unreviewed. See MUTATION-AND-FIELD-POLICIES.

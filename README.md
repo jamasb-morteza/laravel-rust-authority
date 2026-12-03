@@ -104,6 +104,25 @@ No unrestricted query builder or mutation proof is exposed.
 See the compile-tested example in crates/laravel-authority/examples/consumer.rs.
 Actual end-to-end PostgreSQL fixtures live in crates/authority-laravel/tests/postgres.rs.
 
+## Narrow scope, read a field and update
+
+The existing authorized scope can be narrowed with a same-context validated
+static plan. FieldReadPolicy checks both row and independent field rules and
+returns one typed authorized column; denied/missing differs from authorized
+NULL. MutationPolicy supports typed single-row patches, an explicit writable
+allowlist, current actor verification in the same transaction, authoritative
+pre-state permissions, and a mandatory stored post-state constraint.
+
+~~~rust
+let patch = MutationPatch::<Document>::new()
+    .set(TypedField::new("locked"), true)?;
+mutation_policy.update(&ctx, ResourceId::new(1), patch, verify_actor).await?;
+~~~
+
+The host supplies the trusted mutation ability, policy and current actor
+verification. See docs/MUTATION-AND-FIELD-POLICIES.md for the precise contract
+and limitations. No arbitrary query builder or detached mutation proof.
+
 ## Verification
 
 ~~~sh
@@ -122,8 +141,8 @@ application database. No automatic application database resets.
 
 Read docs/RESOURCE-CONTRACT.md, docs/DATA-MODEL.md, docs/SECURITY.md and
 docs/ROADMAP.md. The present package is **not complete**: dynamic policy
-schemas, custom scopes, mutation/transition authorization, delegation,
-field authorization, distributed cache, audit, RLS, provider adapters and
+schemas, registered custom scopes, general mutation/transition proofs, delegation,
+advanced field authorization, distributed cache, audit, RLS, provider adapters and
 production-scale/independent security testing are outstanding. Before the
 first release initial schemas/API can change; there is no parallel schema
 or compatibility-only engine.

@@ -30,9 +30,9 @@ release; never reset a host database automatically.
 | A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
-| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset and bounded batch checks (D07) | Safe further composition, search, aggregates, ability/field projections |
+| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes | Rich policy expressions, declarative relation schema, delegated grants E08, separation of duties E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal | Custom scope, fields, dynamic schema, targets, mutation/transition proof, admin authorization |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, admin authorization |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation and monotonic policy version | Inspector/simulation, impact, audit/events/metrics/UI |
@@ -63,7 +63,7 @@ release; never reset a host database automatically.
 | B10.03 | Resource without tenant column or explicit native tenant field; shared IR; passed |
 | B10.04 | Boundary-qualified initial metadata and revisions; fresh install passed |
 | B10.05 | All four existing models and direct permissions work without tenancy and in shared-DB tenant mode; tested |
-| B10.06 | Custom organizational/workspace/project constraints; pending |
+| B10.06 | AND-only static scope narrowing implemented; registered organizational/workspace/project scopes pending |
 | B10.07 | Explicit named connection, actor/principal cache keys, revision/transaction; audit and distributed invalidation pending |
 | B10.08 | Live PostgreSQL no-tenant-column, tenant isolation, mixed type IDs and explicit routing tests passed; broader concurrency/security gates pending |
 | B10.09 | Provider-specific/schema-per-tenant/database-per-tenant adapters; pending |
@@ -87,3 +87,27 @@ mapping, authentication/membership and actual connection. No duplicate domain
 model database, fake tenant, implicit global access, guessed native APIs or
 compatibility-only principal path. Keep tests and security invariants, not
 obsolete source or schemas.
+
+## Transactional update and projection execution slice (2026-12-04)
+
+- AUTH-D04: implemented AND-only narrowing with the same resource/context
+  and no permission-state or revision bypass; real PostgreSQL regression.
+- AUTH-D08 / F03: initial single-field read policy intersects row and field
+  rules; typed/nullable reads and keyset page tested. Multi-field projections,
+  field permission catalogs and safe search/aggregate semantics pending.
+- AUTH-F07: initial typed single-row UPDATE, immutable ID/tenant keys,
+  writable allowlist, trusted host actor verifier, revision/row locks,
+  current policy version, exact transaction, authoritative precondition in
+  the UPDATE statement and mandatory stored postcondition. Real PG tests for
+  Deny, revocation, expired Grant during row lock wait, rollback, bound text
+  and tenant-local key collisions. Insert/delete/bulk/related-record
+  mutations and full host lifecycle validation pending.
+- AUTH-F08/F09: separate before/after predicates and no detached proof;
+  general old/new transition expressions, scoped proof types and protected
+  mutation administration remain pending.
+- AUTH-F05: host-defined static scope restrictions possible; no scope
+  registry or implicit inheritance.
+
+See docs/MUTATION-AND-FIELD-POLICIES.md. Next gate: verified context/lifecycle
+and trusted administrative mutation authorization; then separation of duties,
+dynamic schemas and bounded delegation with attenuation and revocation.
