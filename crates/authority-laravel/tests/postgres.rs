@@ -1264,6 +1264,19 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         let next = VersionedPolicy::<File>::new(2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         uuid_equivalence().await?;
+        // An unprovisioned mapped ability must not silently bypass its Deny
+        // path via a matching static owner rule.
+        let catalog = PermissionCatalog::<File>::new(vec![
+            Permission::new(Ability::View, "files.view"),
+        ]).unwrap();
+        let mapped = ValidatedPolicy::new(rules()).unwrap()
+            .bind_with_permissions(&context, Ability::View, &catalog);
+        assert!(mapped.requires_permission_state());
+        assert!(query(&mapped).is_err());
+        let guarded = VersionedPolicy::with_permissions(2, Ability::View, rules(), catalog.clone(), 4)?;
+        assert_eq!(guarded.query(&context).await?.count().await?, 0);
+        RbacStore::new(catalog).provision(TenantId(1_i64)).await?;
+        assert_eq!(guarded.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         rbac_equivalence().await?;
         rebac_equivalence().await?;
         grant_equivalence().await?;

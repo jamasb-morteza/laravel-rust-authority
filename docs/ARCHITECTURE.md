@@ -1,8 +1,8 @@
 # Architecture
-Facade -> Laravel adapter -> relational plan -> core. Core has no dependencies.
+Facade -> Laravel adapter -> relational plan -> core. Core has no Laravel/database/runtime dependencies; it uses uuid.
 Relational crate owns the context-bound predicate. Laravel adapter lowers into
-native db::Condition; no administrator SQL. Later add authoritative PostgreSQL
-repositories for role/relationship/grant facts and revision transactions.
+native db::Condition; no administrator SQL. Authoritative PostgreSQL repositories manage role/relationship/grant facts
+and revision transactions in the existing tenant-only implementation.
 Never expose an unrestricted query as an authorized proof. Start a fresh query
 from a trusted table mapping; do not attach policy to arbitrary unions or joins.
 
@@ -39,3 +39,15 @@ Tenant/local scope inheritance is never implicit. Start with standalone
 and shared-database tenancy; other routing/topology integrations require
 verified capabilities and tests. The current tenant-only implementation
 remains unchanged pending the B09/B10 migration.
+
+## Core foundation and migration status
+
+The new framework-independent identity/boundary contract lives in
+authority-core/src/security_identity.rs. The registry validates aliases, ID
+kinds and explicit eligibility; canonical keys include application/storage,
+boundary, entity type and ID. It does not resolve actual credentials,
+membership or connection routing. The old Resource/Context/Plan and stored
+facts still require tenancy and one principal namespace. No conversion
+from EntityIdentity to unqualified PrincipalId is provided. The next step
+is to integrate verified context and resource boundary mappings into the
+existing validated compiler, followed by coordinated migration.

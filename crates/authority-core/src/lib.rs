@@ -4,9 +4,11 @@
 use std::{collections::BTreeMap, marker::PhantomData};
 mod identity;
 mod permissions;
+mod security_identity;
 mod typed;
 pub use identity::*;
 pub use permissions::*;
+pub use security_identity::*;
 pub use typed::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +186,7 @@ pub enum Predicate {
 }
 pub struct Plan<R: Resource> {
     predicate: Predicate,
+    requires_permission_state: bool,
     required: BTreeMap<&'static str, Kind>,
     boundary: Predicate,
     allow: Predicate,
@@ -195,6 +198,11 @@ pub type Row = BTreeMap<&'static str, Value>;
 impl<R: Resource> Plan<R> {
     pub fn predicate(&self) -> &Predicate {
         &self.predicate
+    }
+    /// Permission-enabled plans require authoritative version/revision fencing,
+    /// even when boolean normalization removes their database predicates.
+    pub fn requires_permission_state(&self) -> bool {
+        self.requires_permission_state
     }
     fn rebuild_predicate(&mut self) {
         let mut clauses: Vec<_> = self
@@ -419,6 +427,7 @@ impl<R: Resource> ValidatedPolicy<R> {
     ) -> Plan<R> {
         let mut plan = self.bind(ctx, ability);
         if let Some(permission_key) = catalog.key_for(ability) {
+            plan.requires_permission_state = true;
             let scope = |effect| PermissionCheck {
                 tenant_key: ctx.tenant().0.revision_key(),
                 principal_key: ctx.principal().0.revision_key(),
@@ -496,6 +505,7 @@ fn bind_rules<R: Resource>(
     let constraints = normalize_group(constraints, true);
     let mut plan = Plan {
         predicate: Predicate::Constant(false),
+        requires_permission_state: false,
         required,
         boundary,
         allow,

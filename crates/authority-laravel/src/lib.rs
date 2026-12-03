@@ -42,7 +42,7 @@ fn value_expr(v: Value) -> db::Expr {
         Value::Uuid(v) => expr(v),
     }
 }
-fn lower(p: &Predicate) -> Condition {
+fn lower(connection: &db::AnyConnection, p: &Predicate) -> Condition {
     match p {
         Predicate::Constant(v) => expr(1_i64).eq(if *v { 1_i64 } else { 0_i64 }),
         Predicate::Compare(n, op, rhs) => {
@@ -60,14 +60,18 @@ fn lower(p: &Predicate) -> Condition {
                 Compare::Ge => lhs.ge(rhs),
             }
         }
-        Predicate::All(ps) => db::all(ps.iter().map(lower)),
-        Predicate::Any(ps) => db::any(ps.iter().map(lower)),
-        Predicate::Not(p) => !lower(p),
+        Predicate::All(ps) => db::all(ps.iter().map(|p| lower(connection, p))),
+        Predicate::Any(ps) => db::any(ps.iter().map(|p| lower(connection, p))),
+        Predicate::Not(p) => !lower(connection, p),
         Predicate::Required(n, _) => col(n).is_not_null(),
-        Predicate::Permission(check) => permission_condition(check),
+        Predicate::Permission(check) => permission_condition(connection, check),
     }
 }
-fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condition {
+fn relationship_condition(
+    connection: &db::AnyConnection,
+    check: &PermissionCheck,
+    relation_key: &str,
+) -> Condition {
     let tenant_key = check.tenant_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
@@ -82,7 +86,8 @@ fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condit
         }
         Kind::Boolean => expr(false).into(),
     };
-    let direct = db::table("authority_relationship_tuples")
+    let direct = connection
+        .table("authority_relationship_tuples")
         .filter(col("authority_relationship_tuples.tenant_key").eq(tenant_key))
         .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
         .filter(col("authority_relationship_tuples.subject_key").eq(principal_key))
@@ -90,7 +95,8 @@ fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condit
         .filter(col("authority_relationship_tuples.object_type").eq(resource_key))
         .filter(direct_object_id);
 
-    let inherited_subject = db::table("authority_relationship_tuples")
+    let inherited_subject = connection
+        .table("authority_relationship_tuples")
         .filter(col("authority_relationship_tuples.tenant_key").eq(tenant_key))
         .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
         .filter(col("authority_relationship_tuples.subject_key").eq(principal_key))
@@ -116,7 +122,8 @@ fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condit
         }
         Kind::Boolean => expr(false).into(),
     };
-    let inherited = db::table("authority_relationship_closure")
+    let inherited = connection
+        .table("authority_relationship_closure")
         .filter(col("authority_relationship_closure.tenant_key").eq(tenant_key))
         .filter(col("authority_relationship_closure.target_type").eq(resource_key))
         .filter(col("authority_relationship_closure.target_relation").eq(relation_key))
@@ -126,7 +133,7 @@ fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condit
     db::exists(direct) | db::exists(inherited)
 }
 
-fn grant_condition(check: &PermissionCheck) -> Condition {
+fn grant_condition(connection: &db::AnyConnection, check: &PermissionCheck) -> Condition {
     let tenant = check.tenant_key.as_str();
     let principal = check.principal_key.as_str();
     let resource_id = format!("{}.{}", check.resource_table, check.resource_id_field);
@@ -138,7 +145,8 @@ fn grant_condition(check: &PermissionCheck) -> Condition {
     let direct = col("authority_resource_grants.subject_type").eq("principal")
         & col("authority_resource_grants.subject_key").eq(principal);
     let principal_tuple = || {
-        db::table("authority_relationship_tuples")
+        connection
+            .table("authority_relationship_tuples")
             .filter(col("authority_relationship_tuples.tenant_key").eq(tenant))
             .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
             .filter(col("authority_relationship_tuples.subject_key").eq(principal))
@@ -156,7 +164,8 @@ fn grant_condition(check: &PermissionCheck) -> Condition {
             col("authority_relationship_tuples.relation_key")
                 .eq(col("authority_resource_grants.subject_relation")),
         );
-    let inherited = db::table("authority_relationship_closure")
+    let inherited = connection
+        .table("authority_relationship_closure")
         .filter(col("authority_relationship_closure.tenant_key").eq(tenant))
         .filter(
             col("authority_relationship_closure.target_type")
@@ -190,7 +199,8 @@ fn grant_condition(check: &PermissionCheck) -> Condition {
         PermissionEffect::Deny => 2_i16,
     };
     db::exists(
-        db::table("authority_resource_grants")
+        connection
+            .table("authority_resource_grants")
             .filter(col("authority_resource_grants.tenant_key").eq(tenant))
             .filter(
                 col("authority_resource_grants.permission_id").eq(col("authority_permissions.id")),
@@ -210,19 +220,21 @@ fn grant_condition(check: &PermissionCheck) -> Condition {
     )
 }
 
-fn permission_condition(check: &PermissionCheck) -> Condition {
+fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck) -> Condition {
     let tenant_key = check.tenant_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
     let permission_key = check.permission_key;
-    let direct = db::table("authority_principal_permissions")
+    let direct = connection
+        .table("authority_principal_permissions")
         .filter(col("authority_principal_permissions.tenant_key").eq(tenant_key))
         .filter(col("authority_principal_permissions.principal_key").eq(principal_key))
         .filter(
             col("authority_principal_permissions.permission_id")
                 .eq(col("authority_permissions.id")),
         );
-    let permission = db::table("authority_permissions")
+    let permission = connection
+        .table("authority_permissions")
         .filter(col("authority_permissions.tenant_key").eq(tenant_key))
         .filter(col("authority_permissions.resource_key").eq(resource_key))
         .filter(col("authority_permissions.permission_key").eq(permission_key));
@@ -231,12 +243,15 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
             let mut denied =
                 db::exists(direct.filter(col("authority_principal_permissions.effect").eq(2_i16)));
             if check.grants {
-                denied |= grant_condition(check);
+                denied |= grant_condition(connection, check);
             }
-            db::exists(permission.filter(denied))
+            // Missing provisioned catalog state is not evidence that no
+            // Deny applies. Fail closed even when a static Allow matches.
+            !db::exists(permission.clone()) | db::exists(permission.filter(denied))
         }
         PermissionEffect::Allow => {
-            let inherited_role = db::table("authority_role_closure")
+            let inherited_role = connection
+                .table("authority_role_closure")
                 .filter(
                     col("authority_role_closure.tenant_key")
                         .eq(col("authority_role_permissions.tenant_key")),
@@ -249,7 +264,8 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
                     col("authority_role_closure.descendant_role_id")
                         .eq(col("authority_role_permissions.role_id")),
                 );
-            let role_permission = db::table("authority_role_permissions")
+            let role_permission = connection
+                .table("authority_role_permissions")
                 .filter(
                     col("authority_role_permissions.tenant_key")
                         .eq(col("authority_principal_roles.tenant_key")),
@@ -259,7 +275,8 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
                         .eq(col("authority_permissions.id")),
                 )
                 .filter(db::exists(inherited_role));
-            let role = db::table("authority_principal_roles")
+            let role = connection
+                .table("authority_principal_roles")
                 .filter(col("authority_principal_roles.tenant_key").eq(tenant_key))
                 .filter(col("authority_principal_roles.principal_key").eq(principal_key))
                 .filter(db::exists(role_permission));
@@ -267,10 +284,10 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
                 direct.filter(col("authority_principal_permissions.effect").eq(1_i16));
             let mut allow_paths = db::exists(direct_allow) | db::exists(role);
             if let Some(relation_key) = check.relation_key {
-                allow_paths |= relationship_condition(check, relation_key);
+                allow_paths |= relationship_condition(connection, check, relation_key);
             }
             if check.grants {
-                allow_paths |= grant_condition(check);
+                allow_paths |= grant_condition(connection, check);
             }
             db::exists(permission.filter(allow_paths))
         }
@@ -321,6 +338,12 @@ impl<R: Resource> AuthorizedQuery<R> {
 /// policies: use `VersionedPolicy::query` to enforce authoritative revisions.
 /// Both APIs require trusted membership and the documented isolation contract.
 pub fn query<R: Resource>(plan: &Plan<R>) -> laravel::Result<AuthorizedQuery<R>> {
+    if plan.requires_permission_state() {
+        return Err(laravel::abort_with(
+            422,
+            "Permission plans require VersionedPolicy",
+        ));
+    }
     Ok(query_on(&db::default_connection()?, plan))
 }
 fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> AuthorizedQuery<R> {
@@ -328,7 +351,7 @@ fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> Auth
     AuthorizedQuery {
         builder: connection
             .table(scope.table())
-            .filter(lower(scope.predicate()))
+            .filter(lower(connection, scope.predicate()))
             .use_write_connection(),
         _resource: PhantomData,
     }

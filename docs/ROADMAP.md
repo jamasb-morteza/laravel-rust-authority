@@ -117,15 +117,15 @@ Design identity and boundary contracts together before database/API migration.
 
 | Task | Deliverable | Status |
 |---|---|---|
-| AUTH-B09.01 | Stable entity aliases, typed IDs and validated heterogeneous identity registry | Planned |
-| AUTH-B09.02 | Separate authenticated actor, effective principal and target; verified context and model adapters | Planned |
+| AUTH-B09.01 | Stable entity aliases, typed IDs and validated heterogeneous identity registry | Core foundation implemented; host/storage integration pending |
+| AUTH-B09.02 | Separate authenticated actor, effective principal and target; verified context and model adapters | Direct context types only; adapters pending |
 | AUTH-B09.03 | Forward migration and explicit legacy namespace mapping; boundary-qualified entity references | Planned |
 | AUTH-B09.04 | RBAC polymorphic assignments, role type eligibility, inherited-role checks and direct permissions | Planned |
 | AUTH-B09.05 | ABAC typed subject attributes and type-safe ownership comparisons | Planned |
 | AUTH-B09.06 | ReBAC direct typed entities, usersets and typed graph endpoints | Planned |
 | AUTH-B09.07 | GBAC polymorphic grant recipients and typed resource targets | Planned |
 | AUTH-B09.08 | Full identity cache keys, revision/lifecycle invalidation, diagnostics and audit contracts | Planned |
-| AUTH-B09.09 | Cross-model collision, migration, tenant, eligibility, actor spoofing, SQL equivalence and compile-fail tests | Planned |
+| AUTH-B09.09 | Cross-model collision, migration, tenant, eligibility, actor spoofing, SQL equivalence and compile-fail tests | Core identity tests and model-ID compile-fail passed; SQL matrix pending |
 
 Gate: no type-ID collision, no implicit authority from another model, no
 ambiguous legacy backfill, no insecure unqualified-ID fallback. Test both
@@ -144,8 +144,8 @@ same engine. This supersedes tenant-only assumptions in earlier phases.
 
 | Task | Deliverable | Status |
 |---|---|---|
-| AUTH-B10.01 | Explicit standalone/tenant boundary contract and trusted configuration; no dummy tenant API | Planned |
-| AUTH-B10.02 | Optional tenancy resolver/adapter and verified actor/membership context; fail closed if tenant absent | Planned |
+| AUTH-B10.01 | Explicit standalone/tenant boundary contract and trusted configuration; no dummy tenant API | Core foundation implemented; execution integration pending |
+| AUTH-B10.02 | Optional tenancy resolver/adapter and verified actor/membership context; fail closed if tenant absent | Core missing-context validation; host adapter pending |
 | AUTH-B10.03 | Validated resource boundary mappings without mandatory tenant columns; shared policy IR and SQL | Planned |
 | AUTH-B10.04 | Boundary-qualified metadata, identities, revisions and forward migration coordinated with B09 | Planned |
 | AUTH-B10.05 | RBAC, direct permissions, ABAC, ReBAC and GBAC in standalone and tenant mode | Planned |
@@ -159,3 +159,24 @@ and mappings, then implement the coordinated identity/storage/compiler
 migration. No delegation before both P0 gates. Standalone and shared-DB
 tenancy are initial mandatory acceptance targets; other topology/provider
 support is not claimed until verified.
+
+## Retrospective review — 2026-12-03
+
+See [identity and boundary review](reviews/2026-12-03-identity-boundary-review.md).
+The source review covers all previously implemented authorization models,
+migrations, the compiler, the cache and native framework integration.
+B09/B10 remain P0 and block delegation.
+
+- Initial core contract: BoundaryConfig, AuthorizationBoundary, SecurityId,
+  EntityModel/ModelId, IdentityRegistry/EntityIdentity, DirectIdentityContext.
+  Standalone has no dummy tenant; type and boundary keys are distinct.
+  No integration with stored facts or existing Resource/Plan yet.
+- Existing path hardening: permission-bound plans cannot use public
+  unversioned query; an absent mapped permission catalog fails closed.
+  Revision and publication use the explicit transaction handle; all native
+  nested SQL builders use the supplied connection. Missing graph validation
+  results abort mutation. Existing live PostgreSQL regression suite passes.
+- Next: B09.02/B10.02/B10.03, verified context and validated resource boundary
+  mappings integrated into the existing IR; first real standalone resource
+  without tenant_id and type-aware subject ownership proof. Coordinate the
+  subsequent forward migration and all authorization-model cutovers.

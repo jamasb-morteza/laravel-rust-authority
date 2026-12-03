@@ -33,3 +33,11 @@ API. No query scopes may be reused across unrelated requests/principals.
 Planned: L0 request memoization, native Laravel L2 cache/Redis, distributed
 invalidation/outbox, TTL, single-flight, metrics, authoritative membership
 adapter, concurrency/failure tests. Local cache lookup is linear and unbenchmarked.
+
+The new core identity/boundary keys are not yet used by VersionedPolicy.
+AUTH-B09/B10 must replace scalar tenant/principal cache keys with full
+boundary, actor/effective identity and other bound context dimensions.
+Public unversioned query now rejects permission-bound plans. Native
+revision/publish UPDATEs execute through the same transaction handle,
+and compiler subqueries use the selected connection. No claim of
+multi-storage cache/connection isolation until the new adapter tests pass.

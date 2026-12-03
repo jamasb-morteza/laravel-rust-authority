@@ -293,3 +293,15 @@ Narrower workspace/project/organization scopes are separate constraints.
 This is accepted design, not an implemented API. Current releases still
 require tenant context; AUTH-B10 and AUTH-B09 will replace that contract
 together. See docs/adr/0010-optional-tenancy-and-authorization-boundaries.md.
+
+### B09/B10 implementation status
+
+Initial pure Rust boundary/identity types are implemented and tested:
+BoundaryConfig, AuthorizationBoundary, SecurityId, EntityModel, ModelId,
+IdentityRegistry, EntityIdentity and DirectIdentityContext. They are
+configuration/identity building blocks only; the existing execution path
+still requires TenantId and one principal namespace. Do not connect
+new identities to the legacy authorization stores by discarding type or
+boundary. No standalone database authorization or tenancy provider
+adapter is available yet. See the [retrospective review](docs/reviews/2026-12-03-identity-boundary-review.md)
+for the coordinated migration and security gates.

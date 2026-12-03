@@ -19,3 +19,14 @@ revalidating or trusting unvalidated expressions.
 Rust types cannot attest to database freshness, correct SQL schema mappings or
 trusted membership. Native SQL binding, revision fences and integration tests
 provide complementary guarantees. Authorization proofs remain planned.
+
+AUTH-B09/B10 foundation: SecurityId is a closed non-boolean bigint/UUID
+enum. BoundaryMode explicitly separates standalone and tenant ID kind.
+BoundaryConfig and IdentityRegistry validate trusted startup
+configuration. AuthorizationBoundary and EntityIdentity have private
+fields and full-value equality/hash semantics. ModelId<M> brands the
+scalar ID by EntityModel. DirectIdentityContext has distinct actor and
+principal fields and currently allows only verified direct actors with
+both eligibility flags. No unchecked actor-to-principal switch. These
+types do not attest to host DB existence or membership and are not yet
+consumed by the legacy compiler.

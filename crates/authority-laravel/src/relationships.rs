@@ -149,7 +149,7 @@ async fn add_closure_edge(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if would_cycle {
         return Err(abort_with(409, "Relationship tuple would create a cycle"));
     }
@@ -174,7 +174,7 @@ async fn add_closure_edge(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if exceeds_depth {
         return Err(abort_with(
             422,
@@ -303,7 +303,7 @@ async fn rebuild_relationship_closure(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if has_cycle {
         return Err(abort_with(409, "Relationship graph contains a cycle"));
     }
@@ -348,7 +348,7 @@ async fn rebuild_relationship_closure(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if exceeds_depth {
         return Err(abort_with(
             422,

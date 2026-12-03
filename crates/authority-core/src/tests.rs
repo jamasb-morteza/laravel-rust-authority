@@ -353,6 +353,17 @@ fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
     }])
     .unwrap();
     let plan = policy.bind_with_permissions(&context(), Ability::View, &catalog);
+    assert!(plan.requires_permission_state());
+    assert!(
+        !policy
+            .bind(&context(), Ability::View)
+            .requires_permission_state()
+    );
+    let always_denied =
+        ValidatedPolicy::new(vec![Rule::deny(Ability::View, TypedExpr::<File>::always())]).unwrap();
+    let normalized = always_denied.bind_with_permissions(&context(), Ability::View, &catalog);
+    assert_eq!(normalized.predicate(), &Predicate::Constant(false));
+    assert!(normalized.requires_permission_state());
     assert_eq!(plan.check(&row(1, 7, true)), Decision::Denied);
     assert_eq!(plan.explain(&row(1, 7, true)).reason, Reason::ExplicitDeny);
     assert_eq!(plan.check(&row(1, 7, false)), Decision::Indeterminate);

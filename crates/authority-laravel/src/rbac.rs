@@ -60,7 +60,7 @@ async fn require_role(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if !exists {
         return Err(abort_with(404, "Role not found in tenant"));
     }
@@ -113,7 +113,7 @@ async fn rebuild_role_closure(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if has_cycle {
         return Err(abort_with(409, "Role hierarchy contains a cycle"));
     }
@@ -138,7 +138,7 @@ async fn rebuild_role_closure(
     )
     .scalar::<bool>()
     .await?
-    .unwrap_or(false);
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
     if exceeds_depth {
         return Err(abort_with(
             422,
@@ -341,7 +341,7 @@ impl<R: Resource> RbacStore<R> {
             )
             .scalar::<bool>()
             .await?
-            .unwrap_or(false);
+            .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
             if would_cycle {
                 return Err(abort_with(409, "Role inheritance would create a cycle"));
             }
@@ -360,7 +360,7 @@ impl<R: Resource> RbacStore<R> {
             )
             .scalar::<bool>()
             .await?
-            .unwrap_or(false);
+            .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
             if exceeds_depth {
                 return Err(abort_with(
                     422,

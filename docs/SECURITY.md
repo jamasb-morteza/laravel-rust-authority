@@ -99,3 +99,15 @@ optional custom scopes cannot replace isolation. Cache, graph, grant,
 audit and revision keys use the complete boundary and identity. Changing
 mode/storage mapping requires coordinated validation and migration, never
 silent flattening of existing tenants. See ADR 0010 and AUTH-B10.
+
+## Retrospective hardening
+
+Permission-enabled legacy plans now require the versioned query path,
+even if normalization eliminated permission predicates. A missing
+provisioned catalog entry for a mapped ability is fail-closed in SQL,
+including against a matching static allow. Revision and policy version
+updates use the exact native transaction handle; nested SQL lowering
+uses the supplied connection. Absent graph validation probe results
+abort the mutation. These fixes retain existing tenancy behavior; they
+do not enable multi-entity or standalone authorization yet. See the
+identity/boundary review for outstanding P0 findings.

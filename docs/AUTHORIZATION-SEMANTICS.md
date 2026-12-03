@@ -171,3 +171,8 @@ No missing-tenant fallback or implicit global access. Optional narrower
 scopes cannot weaken isolation. All models and compiled row queries must
 enforce the same contract; the historical tenant-only code remains in use
 until AUTH-B09/B10 are implemented.
+
+Legacy permission-bound plans require authoritative provisioned catalog
+state: if the mapped permission does not exist in its scope, authorization
+fails closed even when a static Allow matches. The public unversioned query
+rejects permission-bound plans regardless of boolean normalization.

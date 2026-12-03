@@ -33,7 +33,8 @@ impl RevisionStore {
         if policy_version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
-        db::table(TABLE)
+        db::default_connection()?
+            .table(TABLE)
             .insert(values! {
                 tenant_key: tenant.0.revision_key(), policy_version: policy_version, revision: 0_i64
             })
@@ -48,17 +49,25 @@ impl RevisionStore {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
-        db::transaction(async move |tx| {
-            let affected = db::table(TABLE)
-                .filter(col("tenant_key").eq(tenant.0.revision_key()))
-                .increment("revision", 1_i64)
+        let connection = db::default_connection()?;
+        let tenant_key = tenant.0.revision_key();
+        connection
+            .transaction(async move |tx| {
+                // Use the transaction handle for the fence and business changes;
+                // do not resolve an ambient default connection inside the callback.
+                let revision = db::query!(
+                    tx,
+                    "UPDATE authority_tenant_revisions SET revision = revision + 1
+                 WHERE tenant_key = {tenant_key} RETURNING revision"
+                )
+                .scalar::<i64>()
                 .await?;
-            if affected != 1 {
-                return Err(abort_with(503, "Authorization state unavailable"));
-            }
-            change(tx).await
-        })
-        .await
+                if revision.is_none() {
+                    return Err(abort_with(503, "Authorization state unavailable"));
+                }
+                change(tx).await
+            })
+            .await
     }
 
     /// Publish a strictly newer static policy version. Rollbacks must publish
@@ -67,15 +76,17 @@ impl RevisionStore {
         if version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
-        Self::mutate(tenant, async |_| {
-            let affected = db::table(TABLE)
-                .filter(
-                    col("tenant_key").eq(tenant.0.revision_key())
-                        & col("policy_version").lt(version),
-                )
-                .update(values! { policy_version: version })
-                .await?;
-            if affected != 1 {
+        let tenant_key = tenant.0.revision_key();
+        Self::mutate(tenant, async |tx| {
+            let published = db::query!(
+                tx,
+                "UPDATE authority_tenant_revisions SET policy_version = {version}
+                 WHERE tenant_key = {tenant_key} AND policy_version < {version}
+                 RETURNING policy_version"
+            )
+            .scalar::<i64>()
+            .await?;
+            if published != Some(version) {
                 return Err(abort_with(409, "Policy version conflict"));
             }
             Ok(())

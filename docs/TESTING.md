@@ -65,3 +65,17 @@ constraints. Time tests use PostgreSQL timestamps and pg_sleep to exercise
 scheduled Allow and Deny activation, then expiry on the same query scope
 without a revision change. The fixture rejects expired issuance and repeated
 revocation. No large-scale grant benchmark or delegated-chain tests yet.
+
+## B09/B10 foundation review tests
+
+Core tests cover standalone versus tenant-zero separation, required tenant
+context, unexpected tenant in standalone, tenant ID-kind mismatch,
+application/storage/tenant key isolation, duplicate/malformed/unknown aliases,
+same bigint or UUID across distinct model types, mixed registered ID kinds,
+non-login role-bearing entity eligibility and direct actor eligibility.
+A model-branded ID compile-fail case prevents User ID substitution for
+Contact ID. Real PostgreSQL tests verify unprovisioned mapped catalog
+fails closed despite static ownership and the unversioned query rejects
+permission plans. Existing revision rollback, cycle/concurrency and time
+window tests remain regression gates. These are foundation tests, not
+evidence of persisted polymorphic or standalone authorization support.

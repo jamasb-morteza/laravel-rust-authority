@@ -35,3 +35,9 @@ GrantTerms are facade exports. Permission::with_grants opts in; existing
 catalogs remain unchanged. Uses native Laravel Timestamp binds and a
 fixed db::raw! statement_timestamp() expression, not caller SQL. Enable or
 disable grants only with a coordinated policy version publication.
+
+Review foundation: new core identity and boundary types are facade exports;
+old Resource and Context remain unchanged. The public unversioned query
+now rejects mapped permission plans; callers must use VersionedPolicy.
+Mapped catalog entries must be provisioned before static or database-backed
+access can succeed for that ability. No migration changes in this review.

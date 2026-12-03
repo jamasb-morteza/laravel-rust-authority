@@ -26,3 +26,8 @@
 - Initial GBAC: resource-specific principal/userset Allow/Deny, independent
   grant IDs, scheduled activation, statement-time expiry and revisioned
   irreversible soft revocation in the shared authorization predicate.
+
+- B09/B10 review: initial typed identity and optional-tenancy boundary
+  contracts, legacy permission-query/catalog fail-closed fixes, explicit
+  transaction/connection routing preparation and graph probe hardening.
+  Existing tenant-only execution path remains until coordinated migration.
