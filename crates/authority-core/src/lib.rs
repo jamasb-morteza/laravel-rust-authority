@@ -428,6 +428,8 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
             | "authority_relationship_tuples"
             | "authority_relationship_closure"
             | "authority_resource_grants"
+            | "authority_audit_events"
+            | "authority_audit_changes"
     ) || !identifier(R::TABLE)
         || !identifier(R::AUTHORITY_KEY)
         || R::FIELDS.len() > 256

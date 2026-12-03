@@ -3166,6 +3166,171 @@ async fn administration_and_duties() -> laravel::Result<()> {
     Ok(())
 }
 
+static AUDIT_LISTENER_FAIL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+async fn audit_listener(
+    _: laravel::event::Event<authority_laravel::AuthorizationRevisionChanged>,
+) -> laravel::Result<()> {
+    if AUDIT_LISTENER_FAIL.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(laravel::abort_with(503, "listener failure fixture"));
+    }
+    Ok(())
+}
+
+async fn durable_audit_and_events() -> laravel::Result<()> {
+    use authority_laravel::{
+        AuthorizationRevisionChanged, RoleAdminDecision, RoleAdminMode, RoleChange,
+    };
+    let b = BoundaryConfig::new("audit_test", "primary", BoundaryMode::Standalone)
+        .unwrap()
+        .resolve(None)
+        .unwrap();
+    let authority = authority_for(b);
+    let audit = authority.audit();
+    authority.revisions().initialize(b, 1).await?;
+    let init = audit.events_after(b, -1, 10).await?;
+    assert_eq!(init.len(), 1);
+    assert_eq!(init[0].action, "boundary_initialized");
+    assert_eq!(init[0].revision, 0);
+    assert!(!audit.changes_after(b, 0, 0, 500).await?.is_empty());
+    let cat = PermissionCatalog::<StandaloneDocument>::new(vec![Permission::new(
+        Ability::View,
+        "documents.view",
+    )])
+    .unwrap();
+    let actor = principal(b, Uuid::from_u128(765));
+    let approver = principal(b, 766_i64);
+    let recipient = entity(b, "contact", 765_i64);
+    let ctx = verified_context(b, actor);
+    let approval = verified_context(b, approver);
+    let correlation = Uuid::from_u128(4321);
+    let attributed = authority
+        .clone()
+        .with_audit_actor(&ctx)?
+        .with_audit_correlation(correlation);
+    let rbac = attributed.rbac(cat);
+    rbac.provision(b).await?;
+    let role = rbac.create_role(b, "audit_reader").await?;
+    rbac.assign_role(b, actor, role).await?;
+    rbac.assign_role(b, approver, role).await?;
+    rbac.grant_role_administration(b, actor, role, RoleAdminMode::ManageWithApproval)
+        .await?;
+    rbac.grant_role_administration(b, approver, role, RoleAdminMode::Approve)
+        .await?;
+    let before = audit.events_after(b, -1, 500).await?;
+    let cursor = before.last().unwrap().revision;
+    assert_eq!(before[2].action, "role_created");
+    assert_eq!(before[2].actor_type.as_deref(), Some(actor.entity_type()));
+    assert_eq!(before[2].correlation_id, Some(correlation));
+    let admin = attributed.role_administration(1)?;
+    let command = RoleChange::Assign {
+        principal: recipient,
+        role,
+    };
+    assert!(
+        admin
+            .change(&ctx, command, async |_, _, _| Ok(RoleAdminDecision::Denied))
+            .await
+            .is_err()
+    );
+    assert!(audit.events_after(b, cursor, 10).await?.is_empty());
+    let failed: laravel::Result<()> = attributed
+        .revisions()
+        .mutate(b, async |_| Err(laravel::abort_with(409, "audit rollback")))
+        .await;
+    assert!(failed.is_err());
+    assert!(audit.events_after(b, cursor, 10).await?.is_empty());
+    admin
+        .change(&ctx, command, async |_, _, _| {
+            Ok(RoleAdminDecision::ApprovedBy(approval))
+        })
+        .await?;
+    let after = audit.events_after(b, cursor, 10).await?;
+    assert_eq!(after.len(), 1);
+    let event = &after[0];
+    assert_eq!(event.revision, cursor + 1);
+    assert_eq!(event.action, "role_assigned");
+    assert_eq!(event.actor_key.as_deref(), Some(actor.id().key().as_str()));
+    assert_eq!(
+        event.approver_key.as_deref(),
+        Some(approver.id().key().as_str())
+    );
+    assert_eq!(event.correlation_id, Some(correlation));
+    let changes = audit.changes_after(b, event.revision, 0, 10).await?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].fact_table, "authority_principal_roles");
+    assert_eq!(changes[0].operation, "INSERT");
+    assert!(changes[0].before_fact.is_none());
+    assert!(
+        changes[0]
+            .after_fact
+            .as_deref()
+            .unwrap()
+            .contains("contact")
+    );
+    assert!(
+        audit
+            .changes_after(b, event.revision, changes[0].id, 10)
+            .await?
+            .is_empty()
+    );
+    assert!(audit.events_after(boundary(1_i64), -1, 10).await.is_err());
+    // Native dispatcher receives only committed envelopes, replay is explicit.
+    let events = laravel::event::fake().only::<AuthorizationRevisionChanged>();
+    let delivered = audit.dispatch_after(b, cursor, 10).await?;
+    assert_eq!(delivered, event.revision);
+    let dispatched = events.dispatched::<AuthorizationRevisionChanged>();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].revision, delivered);
+    assert_eq!(audit.dispatch_after(b, delivered, 10).await?, delivered);
+    assert_eq!(events.dispatched::<AuthorizationRevisionChanged>().len(), 1);
+    drop(events);
+    // Listener failure must not erase the committed outbox or advance caller
+    // checkpoint; an explicit retry of that revision succeeds.
+    AUDIT_LISTENER_FAIL.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(audit.dispatch_after(b, cursor, 10).await.is_err());
+    assert_eq!(
+        audit.events_after(b, cursor, 10).await?[0].revision,
+        delivered
+    );
+    assert_eq!(audit.dispatch_after(b, cursor, 10).await?, delivered);
+    // Revoke and remove entity; old events keep their historical identities.
+    rbac.revoke_role(b, recipient, role).await?;
+    authority
+        .revisions()
+        .remove_entity(actor, async |_| Ok(()))
+        .await?;
+    let history = audit.events_after(b, cursor, 10).await?;
+    assert_eq!(history[0].actor_key, event.actor_key);
+    assert_eq!(history[1].action, "role_revoked");
+    let revoked = audit.changes_after(b, history[1].revision, 0, 10).await?;
+    assert_eq!(revoked[0].operation, "DELETE");
+    assert!(revoked[0].after_fact.is_none());
+    authority.revisions().publish(b, 2).await?;
+    let published = audit
+        .events_after(b, history.last().unwrap().revision, 10)
+        .await?;
+    assert_eq!(published[0].policy_version, 2);
+    assert_eq!(published[0].action, "policy_published");
+    // A conflicting role exclusion writes a fact before it fails. Both
+    // fact snapshot and revision envelope must roll back, not just the role.
+    let other = rbac.create_role(b, "audit_other").await?;
+    rbac.assign_role(b, recipient, role).await?;
+    rbac.assign_role(b, recipient, other).await?;
+    let last = audit
+        .events_after(b, -1, 500)
+        .await?
+        .last()
+        .unwrap()
+        .revision;
+    assert!(rbac.exclude_roles(b, role, other).await.is_err());
+    assert!(audit.events_after(b, last, 10).await?.is_empty());
+    assert!(audit.changes_after(b, last + 1, 0, 10).await?.is_empty());
+    rbac.revoke_role(b, recipient, other).await?;
+    assert_eq!(audit.events_after(b, last, 10).await?[0].revision, last + 1);
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -3219,6 +3384,9 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
             providers.add(AuthorityServiceProvider::new(bigint_authority()));
+        })
+        .with_events(|events, _| {
+            events.listen(audit_listener);
         })
         .with_services(move |app| {
             app.instance(policy);
@@ -3311,10 +3479,10 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(fresh.count().await?, 0);
         let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
-        mutation_and_scope_equivalence().await?;
-        tenant_local_ids_mutation_and_fields().await?;
-        uuid_equivalence().await?;
-        standalone_identity_equivalence().await?;
+        Box::pin(mutation_and_scope_equivalence()).await?;
+        Box::pin(tenant_local_ids_mutation_and_fields()).await?;
+        Box::pin(uuid_equivalence()).await?;
+        Box::pin(standalone_identity_equivalence()).await?;
         // An unprovisioned mapped ability must not silently bypass its Deny
         // path via a matching static owner rule.
         let catalog = PermissionCatalog::<File>::new(vec![
@@ -3328,13 +3496,14 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(guarded.query(&context).await?.count().await?, 0);
         RbacStore::new(bigint_authority(), catalog).provision(boundary(1_i64)).await?;
         assert_eq!(guarded.query(&context).await?.ids_after(None, 100).await?, vec![8]);
-        rbac_equivalence().await?;
-        administration_and_duties().await?;
-        rebac_equivalence().await?;
-        grant_equivalence().await?;
-        delegation_equivalence().await?;
-        standalone_delegation_lifecycle().await?;
-        guarded_fact_administration().await?;
+        Box::pin(rbac_equivalence()).await?;
+        Box::pin(administration_and_duties()).await?;
+        Box::pin(rebac_equivalence()).await?;
+        Box::pin(grant_equivalence()).await?;
+        Box::pin(delegation_equivalence()).await?;
+        Box::pin(standalone_delegation_lifecycle()).await?;
+        Box::pin(guarded_fact_administration()).await?;
+        Box::pin(durable_audit_and_events()).await?;
         Ok(())
     }).await
 }

@@ -75,3 +75,16 @@ current issuer access and full active chain including ancestor Deny, and
 requires principal-independent mandatory/deny static rules. Host lifecycle
 and real identity independence remain trusted contracts. No bearer tokens
 or one-time/usage-limited grants. See DELEGATION.md and ADMINISTRATION.md.
+
+
+Durable audit is transaction-coupled. Only reviewed security-fact columns
+are recorded, not host model values, arbitrary contexts or credentials.
+Audit records contain sensitive pseudonymous identifiers and access facts;
+restrict inspection and native event listeners to trusted internal
+administration. Request-local correlation and maintenance attribution are
+host-owned; protected actor and approval attribution come from verified
+contexts. A failed operation leaves no committed success event. Separate
+denial audit, retention and tamper-evident export remain pending. Database
+owners and direct DDL/closure writes are trusted, not covered by the audit
+trigger guarantee. Native relay is outside transactions with host durable
+checkpoint/retry; revision fencing remains independent of event delivery.

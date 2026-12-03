@@ -116,6 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _mode = RoleAdminMode::ManageWithApproval;
         // Never treat client input as a verified approval or context.
         let _decision = RoleAdminDecision::Denied;
+        let _audit = authority.audit();
+        let _request_authority = authority
+            .clone()
+            .with_audit_correlation(Uuid::from_u128(42));
         let _rbac = authority.rbac(catalog.clone());
         let _grants = authority.grants(catalog.clone());
         let _relations = authority.relationships();

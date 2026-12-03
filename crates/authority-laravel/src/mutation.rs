@@ -183,7 +183,7 @@ impl<R: Resource> MutationPolicy<R> {
             .map_err(|_| abort_with(403, "Invalid mutation context"))?;
         let key = boundary.key();
         let version = self.before.version();
-        authority.revisions().mutate(boundary, async |tx| {
+        authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::guarded("resource_updated", context.actor(), Some((R::AUTHORITY_KEY,id.value().revision_key()))), async |tx| {
             // A nested/savepoint or older snapshot cannot establish this contract.
             let isolation=tx.query("SHOW transaction_isolation").scalar::<String>().await?;
             if tx.level()!=1 || isolation.as_deref()!=Some("read committed") {

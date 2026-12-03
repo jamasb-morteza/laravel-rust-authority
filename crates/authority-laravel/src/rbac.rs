@@ -217,7 +217,7 @@ impl<R: Resource> RbacStore<R> {
         let boundary_key = tenant.key();
         let resource_key = self.catalog.resource_key();
         let entries = self.catalog.entries().to_vec();
-        self.authority.revisions().mutate(tenant, async |tx| {
+        self.authority.revisions().mutate_recorded(tenant, crate::audit::AuditMeta::maintenance("catalog_provisioned"), async |tx| {
             let id_kind = match R::Id::KIND { authority_core::Kind::Integer => 1_i16, authority_core::Kind::Uuid => 2_i16, _ => return Err(abort_with(422, "Invalid resource identifier")) };
             let registered = db::query!(tx, "SELECT EXISTS (SELECT 1 FROM authority_entity_types
                 WHERE boundary_key={boundary_key} AND entity_type={resource_key} AND id_kind={id_kind} AND resource)").scalar::<bool>().await?;
@@ -277,7 +277,7 @@ impl<R: Resource> RbacStore<R> {
         }
         let boundary_key = tenant.key();
         let role_key = role_key.to_owned();
-        self.authority.revisions().mutate(tenant, async |tx| {
+        self.authority.revisions().mutate_recorded(tenant, crate::audit::AuditMeta::maintenance("role_created"), async |tx| {
             let row = db::query!(
                 tx,
                 "INSERT INTO authority_roles (boundary_key, role_key, unrestricted)
@@ -345,17 +345,21 @@ impl<R: Resource> RbacStore<R> {
         let role_id = role.get();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_role(tx, &boundary_key, role).await?;
-                db::query!(
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_deleted"),
+                async |tx| {
+                    require_role(tx, &boundary_key, role).await?;
+                    db::query!(
                 tx,
                 "DELETE FROM authority_roles WHERE boundary_key = {boundary_key} AND id = {role_id}"
             )
             .statement()
             .await?;
-                rebuild_role_closure(tx, &boundary_key).await?;
-                Ok(())
-            })
+                    rebuild_role_closure(tx, &boundary_key).await?;
+                    Ok(())
+                },
+            )
             .await
     }
 
@@ -379,13 +383,16 @@ impl<R: Resource> RbacStore<R> {
         let inherited_role_id = inherited_role.get();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_role(tx, &boundary_key, role).await?;
-                require_role(tx, &boundary_key, inherited_role).await?;
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_inherited"),
+                async |tx| {
+                    require_role(tx, &boundary_key, role).await?;
+                    require_role(tx, &boundary_key, inherited_role).await?;
 
-                let compatible = db::query!(
-                    tx,
-                    "SELECT EXISTS (
+                    let compatible = db::query!(
+                        tx,
+                        "SELECT EXISTS (
                 SELECT 1 FROM authority_roles parent CROSS JOIN authority_roles child
                 WHERE parent.boundary_key={boundary_key} AND child.boundary_key={boundary_key}
                   AND parent.id={role_id} AND child.id={inherited_role_id}
@@ -396,35 +403,35 @@ impl<R: Resource> RbacStore<R> {
                        WHERE c.boundary_key={boundary_key} AND c.role_id={inherited_role_id}
                          AND c.entity_type=p.entity_type)
                   ))) )"
-                )
-                .scalar::<bool>()
-                .await?;
-                if compatible != Some(true) {
-                    return Err(abort_with(
-                        422,
-                        "Inherited role restricts eligible entity types",
-                    ));
-                }
+                    )
+                    .scalar::<bool>()
+                    .await?;
+                    if compatible != Some(true) {
+                        return Err(abort_with(
+                            422,
+                            "Inherited role restricts eligible entity types",
+                        ));
+                    }
 
-                let would_cycle = db::query!(
-                    tx,
-                    "SELECT EXISTS (
+                    let would_cycle = db::query!(
+                        tx,
+                        "SELECT EXISTS (
                     SELECT 1 FROM authority_role_closure
                     WHERE boundary_key = {boundary_key}
                       AND ancestor_role_id = {inherited_role_id}
                       AND descendant_role_id = {role_id}
                 )"
-                )
-                .scalar::<bool>()
-                .await?
-                .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-                if would_cycle {
-                    return Err(abort_with(409, "Role inheritance would create a cycle"));
-                }
+                    )
+                    .scalar::<bool>()
+                    .await?
+                    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+                    if would_cycle {
+                        return Err(abort_with(409, "Role inheritance would create a cycle"));
+                    }
 
-                let exceeds_depth = db::query!(
-                    tx,
-                    "SELECT COALESCE(MAX(
+                    let exceeds_depth = db::query!(
+                        tx,
+                        "SELECT COALESCE(MAX(
                     ancestors.max_depth::INTEGER + 1 + descendants.max_depth::INTEGER
                  ), 0) > {MAX_ROLE_HIERARCHY_DEPTH}
                  FROM authority_role_closure ancestors
@@ -433,30 +440,30 @@ impl<R: Resource> RbacStore<R> {
                    AND ancestors.descendant_role_id = {role_id}
                    AND descendants.boundary_key = {boundary_key}
                    AND descendants.ancestor_role_id = {inherited_role_id}"
-                )
-                .scalar::<bool>()
-                .await?
-                .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-                if exceeds_depth {
-                    return Err(abort_with(
-                        422,
-                        "Role hierarchy exceeds maximum depth of 16",
-                    ));
-                }
+                    )
+                    .scalar::<bool>()
+                    .await?
+                    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+                    if exceeds_depth {
+                        return Err(abort_with(
+                            422,
+                            "Role hierarchy exceeds maximum depth of 16",
+                        ));
+                    }
 
-                db::query!(
-                    tx,
-                    "INSERT INTO authority_role_inheritance
+                    db::query!(
+                        tx,
+                        "INSERT INTO authority_role_inheritance
                     (boundary_key, role_id, inherited_role_id)
                  VALUES ({boundary_key}, {role_id}, {inherited_role_id})
                  ON CONFLICT DO NOTHING"
-                )
-                .insert()
-                .await?;
+                    )
+                    .insert()
+                    .await?;
 
-                db::query!(
-                    tx,
-                    "INSERT INTO authority_role_closure
+                    db::query!(
+                        tx,
+                        "INSERT INTO authority_role_closure
                     (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
                  SELECT {boundary_key}, ancestors.ancestor_role_id,
                         descendants.descendant_role_id,
@@ -472,11 +479,12 @@ impl<R: Resource> RbacStore<R> {
                  DO UPDATE SET
                     min_depth = LEAST(authority_role_closure.min_depth, EXCLUDED.min_depth),
                     max_depth = GREATEST(authority_role_closure.max_depth, EXCLUDED.max_depth)"
-                )
-                .insert()
-                .await?;
-                check_all_role_conflicts(tx, &boundary_key).await
-            })
+                    )
+                    .insert()
+                    .await?;
+                    check_all_role_conflicts(tx, &boundary_key).await
+                },
+            )
             .await
     }
 
@@ -493,21 +501,25 @@ impl<R: Resource> RbacStore<R> {
         let inherited_role_id = inherited_role.get();
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                require_role(tx, &boundary_key, role).await?;
-                require_role(tx, &boundary_key, inherited_role).await?;
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_role_inheritance
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_inheritance_revoked"),
+                async |tx| {
+                    require_role(tx, &boundary_key, role).await?;
+                    require_role(tx, &boundary_key, inherited_role).await?;
+                    db::query!(
+                        tx,
+                        "DELETE FROM authority_role_inheritance
                  WHERE boundary_key = {boundary_key}
                    AND role_id = {role_id}
                    AND inherited_role_id = {inherited_role_id}"
-                )
-                .statement()
-                .await?;
-                rebuild_role_closure(tx, &boundary_key).await?;
-                Ok(())
-            })
+                    )
+                    .statement()
+                    .await?;
+                    rebuild_role_closure(tx, &boundary_key).await?;
+                    Ok(())
+                },
+            )
             .await
     }
 
@@ -521,9 +533,11 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                change_role(tx, tenant, principal, role, true).await
-            })
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_assigned"),
+                async |tx| change_role(tx, tenant, principal, role, true).await,
+            )
             .await
     }
 
@@ -536,9 +550,11 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                change_role(tx, tenant, principal, role, false).await
-            })
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_revoked"),
+                async |tx| change_role(tx, tenant, principal, role, false).await,
+            )
             .await
     }
 
@@ -556,7 +572,7 @@ impl<R: Resource> RbacStore<R> {
         let principal_key = actor.id().key();
         let role_id = role.get();
         let mode = mode.code();
-        self.authority.revisions().mutate(boundary,async |tx| {
+        self.authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::maintenance("role_administration_granted"), async |tx| {
             require_identity(tx,boundary,actor,Eligibility::Actor).await?;
             require_role(tx,&key,role).await?;
             db::query!(tx,"INSERT INTO authority_role_administrators (boundary_key,principal_type,principal_key,role_id,mode)
@@ -579,19 +595,23 @@ impl<R: Resource> RbacStore<R> {
         let role_id = role.get();
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                require_identity(tx, boundary, actor, Eligibility::Actor).await?;
-                require_role(tx, &key, role).await?;
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_role_administrators
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_administration_revoked"),
+                async |tx| {
+                    require_identity(tx, boundary, actor, Eligibility::Actor).await?;
+                    require_role(tx, &key, role).await?;
+                    db::query!(
+                        tx,
+                        "DELETE FROM authority_role_administrators
                 WHERE boundary_key={key} AND principal_type={principal_type}
                   AND principal_key={principal_key} AND role_id={role_id}"
-                )
-                .statement()
-                .await?;
-                Ok(())
-            })
+                    )
+                    .statement()
+                    .await?;
+                    Ok(())
+                },
+            )
             .await
     }
 
@@ -606,7 +626,7 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         let (first, second) = ordered_pair(left, right)?;
         let key = boundary.key();
-        self.authority.revisions().mutate(boundary,async |tx| {
+        self.authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::maintenance("role_excluded"), async |tx| {
             require_role(tx,&key,left).await?;
             require_role(tx,&key,right).await?;
             db::query!(tx,"INSERT INTO authority_role_conflicts (boundary_key,first_role_id,second_role_id)
@@ -626,18 +646,22 @@ impl<R: Resource> RbacStore<R> {
         let key = boundary.key();
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                require_role(tx, &key, left).await?;
-                require_role(tx, &key, right).await?;
-                db::query!(
-                    tx,
-                    "DELETE FROM authority_role_conflicts
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_exclusion_removed"),
+                async |tx| {
+                    require_role(tx, &key, left).await?;
+                    require_role(tx, &key, right).await?;
+                    db::query!(
+                        tx,
+                        "DELETE FROM authority_role_conflicts
                 WHERE boundary_key={key} AND first_role_id={first} AND second_role_id={second}"
-                )
-                .statement()
-                .await?;
-                Ok(())
-            })
+                    )
+                    .statement()
+                    .await?;
+                    Ok(())
+                },
+            )
             .await
     }
 
@@ -649,9 +673,13 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_role_permission(tx, boundary, &self.catalog, role, ability, true).await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_permission_granted"),
+                async |tx| {
+                    change_role_permission(tx, boundary, &self.catalog, role, ability, true).await
+                },
+            )
             .await
     }
 
@@ -663,9 +691,13 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_role_permission(tx, boundary, &self.catalog, role, ability, false).await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_permission_revoked"),
+                async |tx| {
+                    change_role_permission(tx, boundary, &self.catalog, role, ability, false).await
+                },
+            )
             .await
     }
 
@@ -698,17 +730,21 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_direct_permission(
-                    tx,
-                    boundary,
-                    &self.catalog,
-                    principal,
-                    ability,
-                    Some(effect),
-                )
-                .await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("direct_permission_changed"),
+                async |tx| {
+                    change_direct_permission(
+                        tx,
+                        boundary,
+                        &self.catalog,
+                        principal,
+                        ability,
+                        Some(effect),
+                    )
+                    .await
+                },
+            )
             .await
     }
 
@@ -720,10 +756,14 @@ impl<R: Resource> RbacStore<R> {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_direct_permission(tx, boundary, &self.catalog, principal, ability, None)
-                    .await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("direct_revoked"),
+                async |tx| {
+                    change_direct_permission(tx, boundary, &self.catalog, principal, ability, None)
+                        .await
+                },
+            )
             .await
     }
 }

@@ -22,3 +22,10 @@ For list reads use count/ids_after/check_many. Core-only feature omits
 Laravel integration. Separate provider/topology adapters, native cache/events/
 queues/scheduler, field/mutation integration, commands and full developer
 experience remain planned; audit real framework APIs before adopting them.
+
+
+Native event::dispatch and Dispatcher::listen were verified in installed
+Laravel Rust 0.1.5 source and tested with the native EventFake and listener.
+AuditStore::dispatch_after replays committed revision envelopes outside
+transactions; listeners receive AuthorizationRevisionChanged. Host worker
+and checkpoint/retry remain explicit. Native queues/scheduler pending.

@@ -1,6 +1,6 @@
 # Data model
 
-Five initial native Laravel migrations, PostgreSQL 15+ syntax (tested on
+Six initial native Laravel migrations, PostgreSQL 15+ syntax (tested on
 18.7). One schema, unversioned table names. No package-owned user/tenant
 tables, duplicated domain entity records, backfill or legacy path.
 
@@ -49,7 +49,7 @@ Role conflicts and administrator capabilities use composite boundary-qualified
 FKs; role deletion cascades them. Entity removal deletes that exact actor's
 capabilities along with assignments and other authorization facts. Assignment,
 hierarchy and conflict mutations use the same serialized revision contract.
-No package-owned approval workflow or audit store is introduced in this slice.
+No package-owned approval workflow is introduced.
 
 
 Delegation parent references are boundary/permission-qualified, with immutable
@@ -58,3 +58,14 @@ registered alias and canonical typed key. The same native resource scope,
 expiry attenuation and full active chain are verified by the store and
 read predicate. Revocation and entity cleanup cascade to descendants.
 Policy publication revokes delegated children; root grants remain.
+
+
+## Audit
+
+authority_audit_events: primary key (boundary_key,revision), operation,
+policy version, database timestamp, optional typed actor/approver/resource,
+correlation UUID and internal transaction identity. No FK to live facts.
+authority_audit_changes: identity ID, composite event FK, fact table,
+operation and allowlisted before/after JSONB. Trigger capture is restricted
+to authoritative security facts and requires the current transaction's
+envelope. No host model data or closure snapshots. See AUDIT-AND-EVENTS.md.

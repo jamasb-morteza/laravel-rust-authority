@@ -130,9 +130,11 @@ impl<R: Resource> GrantStore<R> {
         };
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                issue_root(tx, boundary, &self.catalog, request).await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("grant_issued"),
+                async |tx| issue_root(tx, boundary, &self.catalog, request).await,
+            )
             .await
     }
 
@@ -141,9 +143,11 @@ impl<R: Resource> GrantStore<R> {
     pub async fn revoke(&self, tenant: AuthorizationBoundary, id: GrantId) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(tenant, async |tx| {
-                revoke_grant(tx, tenant, self.catalog.resource_key(), id).await
-            })
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("grant_revoked"),
+                async |tx| revoke_grant(tx, tenant, self.catalog.resource_key(), id).await,
+            )
             .await
     }
 }
@@ -310,7 +314,7 @@ impl<R: Resource> VersionedPolicy<R> {
         let version = self.version();
         let plan = self.bind(context)?;
         let connection = authority.connection(boundary)?;
-        authority.revisions().mutate(boundary,async |tx| {
+        authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::guarded("grant_delegated", actor, Some((R::AUTHORITY_KEY,request.target.value().revision_key()))),async |tx| {
             let revision=current_revision(tx,boundary,version).await?;
             require_identity(tx,boundary,actor,Eligibility::Delegator).await?;
             require_identity(tx,boundary,request.recipient,Eligibility::DelegationRecipient).await?;

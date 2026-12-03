@@ -20,7 +20,7 @@ All items require security, equivalence, documentation and appropriate concurren
 
 ## Current implementation (2026-12-03)
 
-Pre-release, library-first. One engine, one public identity contract and five
+Pre-release, library-first. One engine, one public identity contract and six
 initial PostgreSQL migrations. No previous release or real authorization data
 requires compatibility code. Rewrite initial schema/API as needed before first
 release; never reset a host database automatically.
@@ -35,7 +35,7 @@ release; never reset a host database automatically.
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
-| I | Internal explanation and monotonic policy version | Inspector/simulation, impact, audit/events/metrics/UI |
+| I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
 | J | No RLS claim | All RLS gates |
 | K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
 | L | Unit, compile-fail, real PG, strict lint, consumer smoke | Property/fuzz, Redis, stress/benchmarks, independent review, package/release |
@@ -51,7 +51,7 @@ release; never reset a host database automatically.
 | B09.05 | Fixed type FK, conventional morph pair, heterogeneous native ID owner mapping; richer subject attributes pending |
 | B09.06 | Direct typed relationships/usersets and bounded graph closure; passed |
 | B09.07 | Polymorphic direct/userset grant recipients and native resource ID kind FK; passed |
-| B09.08 | Full context cache keys, revisioned transactional entity removal; audit, distributed invalidation and host lifecycle proof pending |
+| B09.08 | Full context cache keys, revisioned transactional entity removal and durable change audit; distributed invalidation and host lifecycle proof pending |
 | B09.09 | Same-ID model separation, mixed kinds, tenant isolation, eligibility, cache/revision, fresh installation and compile-fail tested; full cross-model stress and adversarial matrix pending |
 
 ## AUTH-B10 — Standalone and optional tenancy (P0)
@@ -64,7 +64,7 @@ release; never reset a host database automatically.
 | B10.04 | Boundary-qualified initial metadata and revisions; fresh install passed |
 | B10.05 | All four existing models and direct permissions work without tenancy and in shared-DB tenant mode; tested |
 | B10.06 | AND-only static scope narrowing implemented; registered organizational/workspace/project scopes pending |
-| B10.07 | Explicit named connection, actor/principal cache keys, revision/transaction; audit and distributed invalidation pending |
+| B10.07 | Explicit named connection, actor/principal cache keys, revision/transaction and durable change audit; distributed invalidation pending |
 | B10.08 | Live PostgreSQL no-tenant-column, tenant isolation, mixed type IDs and explicit routing tests passed; broader concurrency/security gates pending |
 | B10.09 | Provider-specific/schema-per-tenant/database-per-tenant adapters; pending |
 
@@ -161,3 +161,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: durable audit and dynamic SoD, verified host identity lifecycle,
   dynamic policy schemas and organizational/target scopes. See DELEGATION.md
   and ADMINISTRATION.md for current semantics and limitations.
+
+## Durable audit and native revision events (2026-12-04)
+
+- AUTH-I06: initial committed administrative audit integrated in the shared
+  revision transaction; typed actor/approver, optional UUID correlation,
+  resource/operation, timestamp, version and revision. Actual allowlisted
+  security fact before/after snapshots with cascade and rollback. Trusted
+  boundary-filtered writer inspection. No business row payload or raw token
+  logging. Denial/read auditing, retention/privacy and external tamper
+  evidence remain pending.
+- AUTH-I07: initial durable per-boundary event feed and native Laravel
+  AuthorizationRevisionChanged relay, bounded pages, caller checkpoint,
+  at-least-once replay, native listener failure and retry tested. Domain-
+  specific event types, package checkpoint/retry and automated worker
+  remain pending. AUTH-I08 queue/scheduler integration remains open.
+- Regression: failed role exclusion after fact insertion rolls back the
+  fact snapshot and revision; successful guarded approval records both
+  actor and approver; history survives entity cleanup; native EventFake
+  and real listener failure/replay tested on PostgreSQL. Default-stack
+  integration regression fixed by boxing large async transaction/test
+  futures. No increased stack requirement or new dependency.
+- See AUDIT-AND-EVENTS.md for exact interfaces, privacy and trust boundaries.
+  Next: dynamic SoD, verified host context/lifecycle and dynamic schemas.

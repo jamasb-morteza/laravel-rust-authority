@@ -159,6 +159,16 @@ relationship and ordinary grant changes via a separate administrative
 policy and an exact typed command. Host verifies exact scope and indirect
 escalation paths. See docs/ADMINISTRATION.md.
 
+## Audit and events
+
+Authorization changes commit with a durable revision envelope and
+allowlisted security-fact before/after snapshots. Actor, independent
+approver, operation, revision/version, time and optional host correlation
+UUID are recorded without application field values. Trusted workers can
+page the committed feed and dispatch native AuthorizationRevisionChanged
+events, persisting their own checkpoint after success. No automatic
+delivery or exactly-once claim. See docs/AUDIT-AND-EVENTS.md.
+
 ## Verification
 
 ~~~sh
@@ -178,7 +188,7 @@ application database. No automatic application database resets.
 Read docs/RESOURCE-CONTRACT.md, docs/DATA-MODEL.md, docs/SECURITY.md and
 docs/ROADMAP.md. The present package is **not complete**: dynamic policy
 schemas, registered custom scopes, general mutation/transition proofs, advanced delegation,
-advanced field authorization, distributed cache, audit, RLS, provider adapters and
+advanced field authorization, distributed cache, advanced audit/retention, RLS, provider adapters and
 production-scale/independent security testing are outstanding. Before the
 first release initial schemas/API can change; there is no parallel schema
 or compatibility-only engine.

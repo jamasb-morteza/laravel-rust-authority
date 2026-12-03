@@ -406,9 +406,11 @@ impl RelationshipStore {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_relationship(tx, boundary, subject, relation, object, true).await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("relationship_granted"),
+                async |tx| change_relationship(tx, boundary, subject, relation, object, true).await,
+            )
             .await
     }
 
@@ -422,9 +424,13 @@ impl RelationshipStore {
     ) -> laravel::Result<()> {
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                change_relationship(tx, boundary, subject, relation, object, false).await
-            })
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("relationship_revoked"),
+                async |tx| {
+                    change_relationship(tx, boundary, subject, relation, object, false).await
+                },
+            )
             .await
     }
 }

@@ -11,6 +11,7 @@ use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
 mod administration;
+mod audit;
 mod fact_administration;
 mod fields;
 mod grants;
@@ -19,6 +20,7 @@ mod rbac;
 mod relationships;
 mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
+pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
@@ -32,6 +34,8 @@ pub use revision::{RevisionStore, VersionedPolicy};
 pub struct Authority {
     registry: std::sync::Arc<authority_core::IdentityRegistry>,
     connection: std::sync::Arc<str>,
+    audit_correlation: Option<authority_core::Uuid>,
+    audit_actor: Option<authority_core::EntityIdentity>,
 }
 pub struct AuthorityServiceProvider {
     authority: Authority,
@@ -61,6 +65,8 @@ impl Authority {
         Ok(Self {
             registry: std::sync::Arc::new(registry),
             connection: connection.into(),
+            audit_correlation: None,
+            audit_actor: None,
         })
     }
 
@@ -128,6 +134,28 @@ impl Authority {
             ));
         }
         Ok(())
+    }
+
+    /// Return a request-local clone with a host-generated correlation UUID.
+    /// Never store a bearer token, credential or arbitrary request string.
+    pub fn with_audit_correlation(mut self, id: authority_core::Uuid) -> Self {
+        self.audit_correlation = Some(id);
+        self
+    }
+
+    /// Optional attribution of trusted maintenance to a verified host actor.
+    /// This does not authorize maintenance or change a protected context.
+    pub fn with_audit_actor(
+        mut self,
+        context: &authority_core::AuthorizationContext,
+    ) -> laravel::Result<Self> {
+        self.validate_context(context)?;
+        self.audit_actor = Some(context.actor());
+        Ok(self)
+    }
+
+    pub fn audit(&self) -> AuditStore {
+        AuditStore::new(self.clone())
     }
 
     pub fn revisions(&self) -> RevisionStore {

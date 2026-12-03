@@ -36,6 +36,23 @@ pub enum FactAdminAction {
     GrantRevoke,
 }
 
+impl FactAdminAction {
+    fn audit_key(self) -> &'static str {
+        match self {
+            Self::DirectAllow => "direct_allowed",
+            Self::DirectDeny => "direct_denied",
+            Self::DirectRevoke => "direct_revoked",
+            Self::RolePermissionGrant => "role_permission_granted",
+            Self::RolePermissionRevoke => "role_permission_revoked",
+            Self::RelationshipGrant => "relationship_granted",
+            Self::RelationshipRevoke => "relationship_revoked",
+            Self::GrantAllow => "grant_allowed",
+            Self::GrantDeny => "grant_denied",
+            Self::GrantRevoke => "grant_revoked",
+        }
+    }
+}
+
 /// A typed, bounded authorization fact change. No SQL or arbitrary mutation
 /// closure supplied by the requester. Grant issuance is non-delegable.
 pub enum FactChange<R: Resource> {
@@ -188,7 +205,7 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
         }
         let connection = authority.connection(boundary)?;
         let plan = self.policy.bind(context)?;
-        authority.revisions().mutate(boundary,async |tx| {
+        authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::guarded(self.action.audit_key(), actor, Some((A::AUTHORITY_KEY,admin_target.value().revision_key()))),async |tx| {
             let revision=current_revision(tx,boundary,self.policy.version()).await?;
             require_identity(tx,boundary,actor,Eligibility::Actor).await?;
             let authorized=connection.table(A::TABLE)

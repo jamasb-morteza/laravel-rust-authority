@@ -1,5 +1,9 @@
 //! Authoritative revision fencing and bounded immutable-plan caching.
-use crate::{Authority, AuthorizedQuery, query_on};
+use crate::{
+    Authority, AuthorizedQuery,
+    audit::{AuditMeta, begin_event},
+    query_on,
+};
 use authority_core::{
     AuthorizationBoundary, AuthorizationContext, EntityIdentity, IdKind, PermissionCatalog, Plan,
     Resource, Rule, ValidatedPolicy,
@@ -44,6 +48,7 @@ impl RevisionStore {
         self.authority.connection(boundary)?.transaction(async |tx| {
             db::query!(tx, "INSERT INTO authority_boundaries (boundary_key, policy_version)
                 VALUES ({boundary_key}, {policy_version})").insert().await?;
+            begin_event(tx,boundary,0,policy_version,AuditMeta{action:"boundary_initialized",actor:self.authority.audit_actor,resource:None},self.authority.audit_correlation).await?;
             for entry in registry.entries() {
                 let entity_type = entry.alias;
                 let id_kind = match entry.id_kind { IdKind::BigInt => 1_i16, IdKind::Uuid => 2_i16 };
@@ -70,25 +75,62 @@ impl RevisionStore {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
-        let connection = self.authority.connection(boundary)?;
-        let boundary_key = boundary.key();
-        connection
-            .transaction(async move |tx| {
-                // Use the transaction handle for the fence and business changes;
-                // do not resolve an ambient default connection inside the callback.
-                let revision = db::query!(
-                    tx,
-                    "UPDATE authority_boundaries SET revision = revision + 1
-                 WHERE boundary_key = {boundary_key} RETURNING revision"
-                )
-                .scalar::<i64>()
-                .await?;
-                if revision.is_none() {
-                    return Err(abort_with(503, "Authorization state unavailable"));
-                }
-                change(tx).await
-            })
+        self.mutate_recorded(boundary, AuditMeta::maintenance("maintenance"), change)
             .await
+    }
+
+    pub(crate) async fn mutate_recorded<T, F>(
+        &self,
+        boundary: AuthorizationBoundary,
+        mut meta: AuditMeta,
+        change: F,
+    ) -> laravel::Result<T>
+    where
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
+    {
+        meta.actor = meta.actor.or(self.authority.audit_actor);
+        let connection = self.authority.connection(boundary)?;
+        let key = boundary.key();
+        Box::pin(connection.transaction(async move |tx| {
+            if tx.level() != 1 {
+                return Err(abort_with(
+                    409,
+                    "Audit mutation requires a root transaction",
+                ));
+            }
+            let state = db::query!(
+                tx,
+                "UPDATE authority_boundaries SET revision=revision+1
+                WHERE boundary_key={key} RETURNING policy_version,revision"
+            )
+            .update_returning_as::<State>()
+            .await?
+            .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
+            begin_event(
+                tx,
+                boundary,
+                state.revision,
+                state.policy_version,
+                meta,
+                self.authority.audit_correlation,
+            )
+            .await?;
+            let result = Box::pin(change(tx)).await?;
+            let revision = state.revision;
+            let updated = db::query!(
+                tx,
+                "UPDATE authority_audit_events e SET policy_version=b.policy_version
+                FROM authority_boundaries b WHERE e.boundary_key={key} AND e.revision={revision}
+                AND b.boundary_key=e.boundary_key AND b.revision=e.revision"
+            )
+            .update()
+            .await?;
+            if updated != 1 {
+                return Err(abort_with(503, "Audit revision mismatch"));
+            }
+            Ok(result)
+        }))
+        .await
     }
 
     /// Remove all authorization facts referencing an entity and perform the
@@ -108,7 +150,7 @@ impl RevisionStore {
         let entity_type = identity.entity_type();
         let entity_key = identity.id().key();
         let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
-        self.mutate(boundary,async |tx| {
+        self.mutate_recorded(boundary,AuditMeta { action:"entity_removed",actor:None,resource:Some((entity_type,entity_key.clone())) },async |tx| {
             require_identity(tx,boundary,identity,Eligibility::Any).await?;
             db::query!(tx,"DELETE FROM authority_role_administrators WHERE boundary_key={boundary_key}
                 AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
@@ -149,7 +191,7 @@ impl RevisionStore {
             return Err(abort_with(500, "Invalid policy version"));
         }
         let boundary_key = boundary.key();
-        self.mutate(boundary, async |tx| {
+        self.mutate_recorded(boundary, AuditMeta::maintenance("policy_published"), async |tx| {
             let published = db::query!(
                 tx,
                 "UPDATE authority_boundaries SET policy_version = {version}

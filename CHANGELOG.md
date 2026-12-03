@@ -28,3 +28,8 @@
   through separate administrative policies and shared repository internals.
 - Opt-in finite direct grant delegation with four-edge depth bound, exact
   scope/time attenuation, live ancestor Deny and cascade revocation.
+
+- Transaction-coupled durable revision audit with allowlisted security fact
+  snapshots, typed actor/approval attribution and optional correlation UUID.
+- Committed audit feed and native Laravel revision event relay with explicit
+  replay cursor; rollback and listener failure tested.

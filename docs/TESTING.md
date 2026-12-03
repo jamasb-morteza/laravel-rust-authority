@@ -75,3 +75,16 @@ restrictions, cascade revocation and revision fences, intermediate entity
 deletion, standalone UUID actor and bigint recipient, different ability,
 live expiry and publication revocation. Large graph stress and independent
 security review remain pending.
+
+
+## Audit and event regression
+
+Real PostgreSQL: initialization revision zero, exact action, UUID actor and
+independent approver, typed Contact fact snapshot, request correlation,
+ordered bounded pages, rejected cross-config boundary, failed guarded
+operation, failed role exclusion after actual fact write, revision reuse
+after rollback, historical attribution after entity deletion, policy
+publication, native Laravel EventFake and real failing listener/replay.
+Integration runs with the default stack; large async test stages and the
+generic mutation transaction are boxed to bound debug stack frames.
+No performance or independent review claim.

@@ -128,54 +128,67 @@ impl RoleAdministration {
         let version = self.version;
         self.authority
             .revisions()
-            .mutate(boundary, async |tx| {
-                let isolation = tx
-                    .query("SHOW transaction_isolation")
-                    .scalar::<String>()
-                    .await?;
-                if tx.level() != 1 || isolation.as_deref() != Some("read committed") {
-                    return Err(abort_with(
-                        409,
-                        "Administration requires a root READ COMMITTED transaction",
-                    ));
-                }
-                require_identity(tx, boundary, target, Eligibility::Principal).await?;
-                require_role(tx, &key, role).await?;
-                let current = db::query!(
-                    tx,
-                    "SELECT EXISTS (SELECT 1 FROM authority_boundaries
-                WHERE boundary_key={key} AND policy_version={version})"
-                )
-                .scalar::<bool>()
-                .await?;
-                if current != Some(true) {
-                    return Err(abort_with(503, "Administrative policy version unavailable"));
-                }
-                let mode = current_mode(tx, boundary, actor, role).await?;
-                if !matches!(
-                    mode,
-                    Some(RoleAdminMode::Manage | RoleAdminMode::ManageWithApproval)
-                ) {
-                    return Err(abort_with(403, "Role administration denied"));
-                }
-                match verify(tx, context, change).await? {
-                    RoleAdminDecision::Verified if mode == Some(RoleAdminMode::Manage) => {}
-                    RoleAdminDecision::ApprovedBy(approval) => {
-                        self.authority.validate_context(&approval)?;
-                        let approver = approval.actor();
-                        if approval.boundary() != boundary
-                            || approver == actor
-                            || approver == target
-                            || current_mode(tx, boundary, approver, role).await?
-                                != Some(RoleAdminMode::Approve)
-                        {
-                            return Err(abort_with(403, "Independent role approval required"));
-                        }
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::guarded(
+                    if assign {
+                        "role_assigned"
+                    } else {
+                        "role_revoked"
+                    },
+                    actor,
+                    None,
+                ),
+                async |tx| {
+                    let isolation = tx
+                        .query("SHOW transaction_isolation")
+                        .scalar::<String>()
+                        .await?;
+                    if tx.level() != 1 || isolation.as_deref() != Some("read committed") {
+                        return Err(abort_with(
+                            409,
+                            "Administration requires a root READ COMMITTED transaction",
+                        ));
                     }
-                    _ => return Err(abort_with(403, "Role administration denied")),
-                }
-                change_role(tx, boundary, target, role, assign).await
-            })
+                    require_identity(tx, boundary, target, Eligibility::Principal).await?;
+                    require_role(tx, &key, role).await?;
+                    let current = db::query!(
+                        tx,
+                        "SELECT EXISTS (SELECT 1 FROM authority_boundaries
+                WHERE boundary_key={key} AND policy_version={version})"
+                    )
+                    .scalar::<bool>()
+                    .await?;
+                    if current != Some(true) {
+                        return Err(abort_with(503, "Administrative policy version unavailable"));
+                    }
+                    let mode = current_mode(tx, boundary, actor, role).await?;
+                    if !matches!(
+                        mode,
+                        Some(RoleAdminMode::Manage | RoleAdminMode::ManageWithApproval)
+                    ) {
+                        return Err(abort_with(403, "Role administration denied"));
+                    }
+                    match verify(tx, context, change).await? {
+                        RoleAdminDecision::Verified if mode == Some(RoleAdminMode::Manage) => {}
+                        RoleAdminDecision::ApprovedBy(approval) => {
+                            self.authority.validate_context(&approval)?;
+                            let approver = approval.actor();
+                            if approval.boundary() != boundary
+                                || approver == actor
+                                || approver == target
+                                || current_mode(tx, boundary, approver, role).await?
+                                    != Some(RoleAdminMode::Approve)
+                            {
+                                return Err(abort_with(403, "Independent role approval required"));
+                            }
+                            crate::audit::record_approver(tx, boundary, approver).await?;
+                        }
+                        _ => return Err(abort_with(403, "Role administration denied")),
+                    }
+                    change_role(tx, boundary, target, role, assign).await
+                },
+            )
             .await
     }
 }
