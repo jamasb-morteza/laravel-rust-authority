@@ -18,165 +18,72 @@ All items require security, equivalence, documentation and appropriate concurren
 | K | AUTH-K01 basic; AUTH-K02 SaaS; AUTH-K03 file manager; AUTH-K04 dynamic CRM; AUTH-K05 distributed | End-to-end reference applications |
 | L | AUTH-L01 unit; AUTH-L02 PostgreSQL; AUTH-L03 Redis; AUTH-L04 property; AUTH-L05 compile-fail; AUTH-L06 fuzz; AUTH-L07 stress; AUTH-L08 benchmarks; AUTH-L09 dependency review; AUTH-L10 independent review; AUTH-L11 docs; AUTH-L12 upgrades; AUTH-L13 release | Reproducible tests and independent review |
 
-First slice: typed resource and ability, trusted host context, allow/deny and tenant
-boundary, native policy/provider/query, real PostgreSQL equivalence, versioned cache,
-revocation, initial tenant-scoped RBAC and direct permissions. The static expression
-engine supports non-null typed boolean/integer/UUID schema values with missing/null
-referenced fields failing closed. No feature is production-ready until all applicable
-gates pass.
+## Current implementation (2026-12-03)
 
+Pre-release, library-first. One engine, one public identity contract and five
+initial PostgreSQL migrations. No previous release or real authorization data
+requires compatibility code. Rewrite initial schema/API as needed before first
+release; never reset a host database automatically.
 
-## Current implementation evidence (2026-12-03)
-
-- AUTH-A03/A04/A05: initial semantics, threat model and workspace established; security review remains open.
-- AUTH-A01/A02/A06: 0.1.5 source audit and compiled API evidence for the initial subset; full capability and transitive license/security audit pending.
-- AUTH-B01/B02/B03/B04/B05/B06/B07/B08: bigint/UUID identifiers, typed static-resource DSL, validation, explanations and tenant boundaries implemented; richer attributes and dynamic schemas remain open.
-- AUTH-C01/C03/C04/C05/C06/C07: initial service provider, container, async policy, native query, migration and integration fixture implemented; complete configuration, model extensions, HTTP integration remain open.
-- AUTH-D01/D02/D03/D04/D05/D09: native SQL predicate lowering, resource checks, restricted ID scopes, counts/keyset pagination and basic in-memory/SQL equivalence verified. Arbitrary joins, projection, search, aggregates and batch execution remain planned.
-- AUTH-G02/G04/G05/G10: bounded local compiled-plan cache, authoritative tenant revision, transactional mutation and sequential stale-scope/revocation tests implemented; distributed cache/outbox, atomic locks, single-flight, multi-process tests and TTL remain planned.
-- AUTH-H01: experimental facade implemented, with core-only feature configuration.
-- AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
-- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC, direct permissions and bounded DAG role hierarchy, locked-resource denial, PostgreSQL revision fencing and transactional revocation. Initial opt-in ReBAC and GBAC now participate in the same SQL predicate; production security and mutation authorization are not implemented.
-
-## Phase B / H04 progress (2026-12-03)
-- AUTH-B01/B02/B03: associated resource, tenant and principal IDs with native
-  i64/UUID representations; context and resource-branded IDs. Custom
-  representation mapping, guest/service/delegation identities, richer trusted
-  contextual attributes and non-tenant resources remain open.
-- AUTH-B04/B05/B07 and AUTH-H04: typed static DSL, bounded membership,
-  field-to-field and context comparisons, complete static policy validation
-  independent of context, normalization and immutable ValidatedPolicy.
-  Dynamic schemas, strings, decimals, time types and richer expressions remain.
-- AUTH-B06/B08: internal reason codes and non-overridable required constraints;
-  no per-policy matched IDs, obligations or audit traces yet.
-- AUTH-C05/C06, AUTH-D01/D02/D03/D05/D09: native UUID/integer SQL lowering,
-  typed pagination, 243-case live SQL equivalence fixture; migration upgrade.
-- AUTH-G02/G04/G10: type-tagged revision keys, upfront policy validation,
-  bigint and UUID revocation isolation verified. Distributed guarantees remain.
-- AUTH-L01/L02/L05: initial 13 unit, 4 compile-fail, 1 positive doctest, 1 provider and 1 live
-  PostgreSQL test. No production-readiness claim.
-## Phase E progress (2026-12-03)
-- AUTH-E01 (partial): tenant-scoped role create/find/delete, role-permission
-  grants, principal-role assignment/revocation, composite tenant FKs and
-  correlated EXISTS lowering.
-- AUTH-E03 (partial): direct principal Allow/Deny/revoke. Deny overrides static
-  and role-derived Allow.
-- AUTH-E04 (partial): static typed ABAC is composed with permission paths in
-  the same predicate. No dynamic attribute schema or request-supplied policy.
-- AUTH-E09 (partial): immediate revocation through the existing tenant revision
-  fence; no expiration scheduler or TTL grants.
-- AUTH-G04/G10: role, permission and catalog mutations invalidate old scopes;
-  failed cross-tenant assignment rolls back its revision increment.
-- AUTH-L01/L02: live PostgreSQL 18.7 verifies bigint and UUID principal/tenant
-  paths, tenant isolation, role grants, direct Allow/Deny, static Deny
-  precedence, cascades and stale-scope rejection.
-- AUTH-E02: bounded DAG role hierarchy with multiple inheritance, diamond
-  paths, cycle detection, maximum depth 16, transactional closure updates and
-  SQL EXISTS integration implemented.
-- AUTH-E06 (partial): role permission inheritance is transitive through the
-  closure table; non-role inheritance models remain open.
-- AUTH-L02: live PostgreSQL tests verify transitive permissions, cycle rejection,
-  diamond path preservation, edge removal, closure rebuild, depth-16/17
-  boundaries, concurrent opposite-edge serialization, cross-tenant rejection,
-  revision rollback and stale-scope invalidation.
-- AUTH-E05 (partial): direct principal tuples, explicit userset implication
-  edges, one optional relation per ability, bigint/UUID target correlation,
-  tenant-bound ObjectRef, native EXISTS integration.
-- AUTH-E06 (partial): bounded userset DAG (16 implication edges), incremental
-  closure and transactional rebuild on edge removal, alternate paths,
-  cycle/depth rejection and concurrent opposite-edge serialization.
-- AUTH-L02: live ReBAC tests exercise direct and multi-hop access, mixed
-  IDs, missing attributes, static/direct deny, required constraints,
-  tenant boundaries, revocation and revision fencing.
-- AUTH-E07 (partial): opt-in typed resource-instance Allow/Deny grants for
-  direct principals and direct/inherited usersets, native bigint/UUID SQL
-  correlation, independent grant identities and irreversible soft revocation.
-- AUTH-E09 (partial): half-open validity windows evaluated by PostgreSQL
-  statement time; scheduled activation and expiry require no scheduler or
-  plan-cache refresh. Revisioned explicit revocation. Expiry cleanup,
-  delegation-chain invalidation and operational lifecycle tooling remain open.
-- AUTH-L02: live PostgreSQL grant tests cover independent overlapping grants,
-  deny precedence across static/RBAC/direct/ReBAC paths, tenant isolation,
-  membership revocation, UUID targets and live time transitions in the same
-  cached scope.
-- Still open: declarative relation schema and typed edge constraints,
-  automatic domain lifecycle cleanup, richer relationship expressions,
-  role listing, grant-specific conditions, issuer provenance, delegation,
-  separation of duties, audits, mutation revalidation, multi-process stress
-  and benchmarks.
-- Next (joint mandatory P0 prerequisites): AUTH-B10 optional tenancy and
-  generic authorization boundaries, designed together with AUTH-B09
-  polymorphic security identities and cross-model migration. AUTH-E08
-  delegation is blocked until both integration/security gates pass.
-
-## AUTH-B09 — Polymorphic security principals (P0)
-
-Architecture accepted; implementation pending. See ADR 0009 amended by
-ADR 0010. Applies to every authorization model, not just role assignment.
-Design identity and boundary contracts together before database/API migration.
-
-| Task | Deliverable | Status |
+| Area | Verified subset | Remaining |
 |---|---|---|
-| AUTH-B09.01 | Stable entity aliases, typed IDs and validated heterogeneous identity registry | Core foundation implemented; host/storage integration pending |
-| AUTH-B09.02 | Separate authenticated actor, effective principal and target; verified context and model adapters | Direct context types only; adapters pending |
-| AUTH-B09.03 | Forward migration and explicit legacy namespace mapping; boundary-qualified entity references | Planned |
-| AUTH-B09.04 | RBAC polymorphic assignments, role type eligibility, inherited-role checks and direct permissions | Planned |
-| AUTH-B09.05 | ABAC typed subject attributes and type-safe ownership comparisons | Planned |
-| AUTH-B09.06 | ReBAC direct typed entities, usersets and typed graph endpoints | Planned |
-| AUTH-B09.07 | GBAC polymorphic grant recipients and typed resource targets | Planned |
-| AUTH-B09.08 | Full identity cache keys, revision/lifecycle invalidation, diagnostics and audit contracts | Planned |
-| AUTH-B09.09 | Cross-model collision, migration, tenant, eligibility, actor spoofing, SQL equivalence and compile-fail tests | Core identity tests and model-ID compile-fail passed; SQL matrix pending |
+| A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
+| B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
+| C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
+| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset and bounded batch checks (D07) | Safe further composition, search, aggregates, ability/field projections |
+| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes | Rich policy expressions, declarative relation schema, delegated grants E08, separation of duties E10 |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal | Custom scope, fields, dynamic schema, targets, mutation/transition proof, admin authorization |
+| G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
+| H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
+| I | Internal explanation and monotonic policy version | Inspector/simulation, impact, audit/events/metrics/UI |
+| J | No RLS claim | All RLS gates |
+| K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
+| L | Unit, compile-fail, real PG, strict lint, consumer smoke | Property/fuzz, Redis, stress/benchmarks, independent review, package/release |
 
-Gate: no type-ID collision, no implicit authority from another model, no
-ambiguous legacy backfill, no insecure unqualified-ID fallback. Test both
-bigint and UUID entities against the same resource. Only after this gate and AUTH-B10,
-continue AUTH-E08 delegation (full actor/issuer/recipient identity,
-attenuation, temporal and parent revocation constraints), AUTH-E10 and
-remaining phases. Extend the identity contract to row/field/action/target/
-organizational scopes, RLS, audit and distributed cache.
+## AUTH-B09 — Polymorphic identities (P0)
 
-## AUTH-B10 — Standalone authorization and optional tenancy (P0)
+| Task | Status |
+|---|---|
+| B09.01 | Registered type aliases and native ID kind, persisted type registry; passed |
+| B09.02 | Direct actor/effective principal context; host verifies authentication, existence, membership; represented principals pending |
+| B09.03 | Single initial boundary-qualified schema and references; fresh PostgreSQL installation passed |
+| B09.04 | Polymorphic role assignments/direct permissions, immutable type restrictions and inherited eligibility; passed |
+| B09.05 | Fixed type FK, conventional morph pair, heterogeneous native ID owner mapping; richer subject attributes pending |
+| B09.06 | Direct typed relationships/usersets and bounded graph closure; passed |
+| B09.07 | Polymorphic direct/userset grant recipients and native resource ID kind FK; passed |
+| B09.08 | Full context cache keys, revisioned transactional entity removal; audit, distributed invalidation and host lifecycle proof pending |
+| B09.09 | Same-ID model separation, mixed kinds, tenant isolation, eligibility, cache/revision, fresh installation and compile-fail tested; full cross-model stress and adversarial matrix pending |
 
-Architecture accepted; implementation pending. See ADR 0010. Tenant is
-not required in the public API, domain schema or application setup.
-Standalone authorization and optional trusted tenancy integration share the
-same engine. This supersedes tenant-only assumptions in earlier phases.
+## AUTH-B10 — Standalone and optional tenancy (P0)
 
-| Task | Deliverable | Status |
-|---|---|---|
-| AUTH-B10.01 | Explicit standalone/tenant boundary contract and trusted configuration; no dummy tenant API | Core foundation implemented; execution integration pending |
-| AUTH-B10.02 | Optional tenancy resolver/adapter and verified actor/membership context; fail closed if tenant absent | Core missing-context validation; host adapter pending |
-| AUTH-B10.03 | Validated resource boundary mappings without mandatory tenant columns; shared policy IR and SQL | Planned |
-| AUTH-B10.04 | Boundary-qualified metadata, identities, revisions and forward migration coordinated with B09 | Planned |
-| AUTH-B10.05 | RBAC, direct permissions, ABAC, ReBAC and GBAC in standalone and tenant mode | Planned |
-| AUTH-B10.06 | Optional organizational/workspace/custom scope constraints; no implicit scope escalation | Planned |
-| AUTH-B10.07 | Boundary-aware cache, audit, connection routing, transaction and invalidation contracts | Planned |
-| AUTH-B10.08 | Real standalone/no-tenant-column and tenant isolation tests, migration and compatibility gates | Planned |
-| AUTH-B10.09 | Provider-specific and separate schema/database topology adapters after capability audit | Planned |
+| Task | Status |
+|---|---|
+| B10.01 | Standalone and explicit typed tenant boundary, host-owned config; passed |
+| B10.02 | Trusted host boundary/registry API and fail-closed resolution; native auth/membership provider adapters pending |
+| B10.03 | Resource without tenant column or explicit native tenant field; shared IR; passed |
+| B10.04 | Boundary-qualified initial metadata and revisions; fresh install passed |
+| B10.05 | All four existing models and direct permissions work without tenancy and in shared-DB tenant mode; tested |
+| B10.06 | Custom organizational/workspace/project constraints; pending |
+| B10.07 | Explicit named connection, actor/principal cache keys, revision/transaction; audit and distributed invalidation pending |
+| B10.08 | Live PostgreSQL no-tenant-column, tenant isolation, mixed type IDs and explicit routing tests passed; broader concurrency/security gates pending |
+| B10.09 | Provider-specific/schema-per-tenant/database-per-tenant adapters; pending |
 
-Sequence: establish B10.01 and B09.01 together, design verified contexts
-and mappings, then implement the coordinated identity/storage/compiler
-migration. No delegation before both P0 gates. Standalone and shared-DB
-tenancy are initial mandatory acceptance targets; other topology/provider
-support is not claimed until verified.
+## Execution order
 
-## Retrospective review — 2026-12-03
+1. Complete B09/B10 lifecycle/context, explicit safe scope composition,
+   registry/role policy integrity and adversarial test matrix; establish host
+   administration and transaction-bound resource revalidation contracts.
+2. Finish D04/D06/D08, E08/E10 and F03-F10 in bounded vertical slices; no
+   delegation until B09/B10 and mutation revalidation gates pass.
+3. G distributed cache and revocation tests, H native API/DX, I observability
+   and privileged audit.
+4. J RLS feasibility and non-owner/pool tests; K reference apps.
+5. L stress/property/fuzz, dependency review, independent security review,
+   docs and release packaging. Do not mark the package complete until all
+   applicable gates pass.
 
-See [identity and boundary review](reviews/2026-12-03-identity-boundary-review.md).
-The source review covers all previously implemented authorization models,
-migrations, the compiler, the cache and native framework integration.
-B09/B10 remain P0 and block delegation.
-
-- Initial core contract: BoundaryConfig, AuthorizationBoundary, SecurityId,
-  EntityModel/ModelId, IdentityRegistry/EntityIdentity, DirectIdentityContext.
-  Standalone has no dummy tenant; type and boundary keys are distinct.
-  No integration with stored facts or existing Resource/Plan yet.
-- Existing path hardening: permission-bound plans cannot use public
-  unversioned query; an absent mapped permission catalog fails closed.
-  Revision and publication use the explicit transaction handle; all native
-  nested SQL builders use the supplied connection. Missing graph validation
-  results abort mutation. Existing live PostgreSQL regression suite passes.
-- Next: B09.02/B10.02/B10.03, verified context and validated resource boundary
-  mappings integrated into the existing IR; first real standalone resource
-  without tenant_id and type-aware subject ownership proof. Coordinate the
-  subsequent forward migration and all authorization-model cutovers.
+Library-first invariants: host supplies configuration, registry, identity
+mapping, authentication/membership and actual connection. No duplicate domain
+model database, fake tenant, implicit global access, guessed native APIs or
+compatibility-only principal path. Keep tests and security invariants, not
+obsolete source or schemas.

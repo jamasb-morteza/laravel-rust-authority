@@ -1,5 +1,7 @@
 # ADR 0006: Bounded DAG role hierarchy
 
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
+
 Accepted for the initial role-inheritance slice.
 
 ## Semantics

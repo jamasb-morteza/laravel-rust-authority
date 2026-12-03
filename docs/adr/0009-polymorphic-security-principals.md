@@ -1,5 +1,7 @@
 # ADR 0009: Polymorphic security principals across all authorization models
 
+Current implementation and pre-release schema decisions are recorded in ADR 0011; earlier migration/registry sketches are historical.
+
 Status: accepted architectural requirement; implementation pending.
 Date: 2026-12-03
 
@@ -94,20 +96,16 @@ merging, no confused-deputy elevation, no global administrator bypass.
   trusted host models and verify membership, existence, status and the right
   to act as the effective entity. No package-owned login/user table.
 
-## Migration and compatibility
+## Pre-release schema replacement
 
-Implement this as a prerequisite to AUTH-E08 delegation, before introducing
-additional subject-dependent features. Existing migrations 000001-000006 are
-historical and must not be rewritten. Use forward migrations and an explicit
-trusted legacy namespace mapping per deployment/boundary (and per existing
-subject population if needed). Never silently assume legacy rows represent
-User. If the mapping is ambiguous, block activation and require remediation;
-a mistaken mapping could transfer both Allows and Denies. Stop incompatible
-old writers and readers, migrate role assignments, direct permissions,
-relationship subjects, grants and affected policy descriptors, validate
-counts/constraints/equivalence, and publish a new policy version with
-revision invalidation. Do not enable multi-entity operation through a
-compatibility fallback accepting unqualified IDs.
+Authority has no released API or real authorization data. Rewrite the initial
+schema and repositories directly against the final identity/boundary contract.
+No parallel versioned tables, legacy mapping, backfill, dual writes, or
+compatibility-only principal API. Preserve and adapt valid behavioral tests,
+not obsolete storage structures. Breaking changes are allowed before the
+first release. Recreate disposable development/test databases as necessary;
+never reset a host application database automatically. Delegation remains
+blocked until all models use the same verified identity contract.
 
 ## Acceptance
 
@@ -117,10 +115,10 @@ compatibility fallback accepting unqualified IDs.
   the same resource/ability catalog.
 - Entity types across different tenants; role eligibility and hierarchy
   restrictions; explicit group membership vs direct role assignment.
-- Cross-type actor/subject spoofing, ambiguous legacy mapping, malformed or
+- Cross-type actor/subject spoofing, malformed or
   unregistered types, wrong ID kind, inactive/deleted entities fail closed.
 - Cache hit isolation, stale scope revocation, transactional lifecycle,
-  migration preservation/rollback, SQL/single-check equivalence and compile
+  fresh installation and transaction rollback, SQL/single-check equivalence and compile
   failures for incompatible typed IDs.
 - Standalone operation without a tenant model or tenant columns is mandatory;
   optional tenancy must retain isolation. See ADR 0010 and AUTH-B10.

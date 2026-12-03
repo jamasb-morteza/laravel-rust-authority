@@ -1,5 +1,7 @@
 # ADR 0005: Tenant-scoped RBAC and direct permissions
 
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
+
 Accepted for the first Phase E slice. Keep RBAC and direct permission state in
 PostgreSQL and lower it into the same validated authorization predicate used by
 static ABAC rules. Do not fetch role IDs in Rust and post-filter resource rows.

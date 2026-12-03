@@ -1,6 +1,8 @@
 # ADR 0010: Tenancy is optional; authorization boundaries are explicit
 
-Status: accepted architectural requirement; implementation pending.
+Current implementation and pre-release schema decisions are recorded in ADR 0011; earlier migration/registry sketches are historical.
+
+Status: accepted; first Resource/Context/ABAC execution slice implemented; full integration pending.
 Date: 2026-12-03
 
 This decision supersedes mandatory tenancy as a general package requirement
@@ -87,12 +89,12 @@ different connection or stale replica implicitly.
 AUTH-B10 and AUTH-B09 are joint P0 prerequisites for AUTH-E08 delegation.
 Design the boundary and identity contracts together before finalizing the
 polymorphic registry schema; avoid implementing another tenant-only API.
-Keep historical migrations 000001-000006 immutable. Forward migrations must
-preserve existing tenant IDs, facts, policy versions and revision semantics
-under explicit verified mapping. Do not silently flatten existing tenants
-into standalone storage, reinterpret legacy principal namespaces, or change
-mode while incompatible readers/writers are active. Require an explicit
-coordinated cutover and validation; ambiguous mappings fail closed.
+The package is unreleased and has no real authorization data. Replace initial
+migrations and repositories in place with one final schema. No parallel schemas,
+legacy mapping or data backfill. Do not retain TenantResource or scalar principal
+APIs for backwards compatibility. Preserve standalone/tenant isolation and
+revision invariants through fresh-install and behavioral regression tests.
+Only disposable test databases may be reset automatically.
 
 ## Acceptance
 
@@ -112,3 +114,23 @@ coordinated cutover and validation; ambiguous mappings fail closed.
 - Real PostgreSQL equivalence and compile-fail tests; verified native
   Laravel adapter contracts. Tenancy provider/topology claims require
   provider-specific integration tests.
+
+
+## Initial implementation evidence (2026-12-03)
+
+The Resource trait no longer requires Tenant or Principal associated types.
+It declares an optional TENANT_FIELD/TENANT_KIND mapping and trusted
+APPLICATION_KEY/STORAGE_KEY. A resource with no tenant mapping binds only
+to a standalone boundary; a tenant-mapped resource binds only to a matching
+verified tenant boundary. Identity-aware static policies use the same
+validated IR and SQL lowering in both modes.
+
+The initial live PostgreSQL test uses a real table with no tenant_id column
+and verifies polymorphic ownership for bigint User/Contact identities with
+the same numeric ID and a UUID ServiceAccount identity. It verifies
+application/storage/boundary mismatch and tenant-boundary behavior in core.
+
+This is not full standalone authorization: RBAC, direct permission,
+ReBAC, GBAC, RevisionStore, VersionedPolicy and their migrations remain
+tenant-scoped compatibility implementations pending the joint B09/B10
+storage migration. The initial standalone query is static-policy/unversioned.

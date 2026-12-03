@@ -1,53 +1,32 @@
 # Architecture
-Facade -> Laravel adapter -> relational plan -> core. Core has no Laravel/database/runtime dependencies; it uses uuid.
-Relational crate owns the context-bound predicate. Laravel adapter lowers into
-native db::Condition; no administrator SQL. Authoritative PostgreSQL repositories manage role/relationship/grant facts
-and revision transactions in the existing tenant-only implementation.
-Never expose an unrestricted query as an authorized proof. Start a fresh query
-from a trusted table mapping; do not attach policy to arbitrary unions or joins.
 
-The initial native read wrapper exposes contains, count and bounded keyset ID
-pagination. Underlying builder is private; writer connection is selected.
-No field data or mutation API exposed. Trust still depends on the application's
-membership resolution, policy freshness, schema mapping and connection configuration.
+Library-first, four crates:
+- authority-core: pure Rust identities, resource schema, typed AST, validation,
+  normalized predicates, decisions, explanation. No Laravel or database dependency.
+- authority-relational: restricted relational read scope over validated IR.
+- authority-laravel: configured Authority, native ServiceProvider, PostgreSQL
+  migrations, authoritative revision/cache, RBAC/ReBAC/GBAC repositories,
+  native SQL lowering and read-only query interface.
+- laravel-authority: public facade, default Laravel feature and core-only build.
 
+No separate service, duplicated domain model database, parallel engine or
+compatibility API. Host configures registry, application/storage namespace
+and named connection; actor authentication and membership are host-owned.
+Core is independent of host tenancy; explicit standalone or tenant boundary
+is passed in AuthorizationContext. Optional tenant mapping is part of the
+resource contract. Application/storage keys live in Authority configuration,
+not each resource.
 
-## Mandatory cross-model identity architecture (ADR 0009)
+One validated predicate enforces boundary, required attributes and identity
+shapes, Allow disjunction, explicit Deny exclusion and mandatory constraints.
+The native builder lowers the IR to bound expressions and correlated EXISTS.
+Permissions, hierarchy, relationship and grant facts are checked in the same
+resource statement. VersionedPolicy fences each statement with writer revision
+and policy version and registered actor eligibility. Local cache stores
+immutable plans keyed by full actor/principal identity and revision, never
+final decisions or current time.
 
-All authorization models must support registered polymorphic principals:
-User, Contact, Employee, Team, Organization, ServiceAccount and future host
-entities. Trusted namespace + stable entity type + typed ID defines identity.
-Tenant qualification is required for tenant-local IDs, not standalone apps. A model
-can be a role holder without being authenticated. Separate actor, effective
-principal, resource and userset; no implicit rights between entity types.
-RBAC role eligibility, ABAC ownership, ReBAC endpoints, GBAC recipients,
-delegation provenance, cache keys, audits and RLS use the same identity
-contract. Current code has a single principal namespace per resource;
-multi-entity use is not safe yet. AUTH-B09 and AUTH-B10 are joint P0 prerequisites before
-delegation. The final schema/API must be audited and tested, not inferred
-from this design sketch.
-
-## Optional tenancy architecture (ADR 0010)
-
-Separate security identity, application isolation boundary, optional tenancy,
-and narrower authorization scope. Standalone mode requires no host tenant
-model or tenant column; internal package metadata uses an explicit boundary.
-Tenant mode resolves verified tenant context through a trusted host adapter
-and enforces resource ownership. No fallback from missing tenant to
-standalone. The same IR, SQL, revision and cache model supports both modes.
-Tenant/local scope inheritance is never implicit. Start with standalone
-and shared-database tenancy; other routing/topology integrations require
-verified capabilities and tests. The current tenant-only implementation
-remains unchanged pending the B09/B10 migration.
-
-## Core foundation and migration status
-
-The new framework-independent identity/boundary contract lives in
-authority-core/src/security_identity.rs. The registry validates aliases, ID
-kinds and explicit eligibility; canonical keys include application/storage,
-boundary, entity type and ID. It does not resolve actual credentials,
-membership or connection routing. The old Resource/Context/Plan and stored
-facts still require tenancy and one principal namespace. No conversion
-from EntityIdentity to unqualified PrincipalId is provided. The next step
-is to integrate verified context and resource boundary mappings into the
-existing validated compiler, followed by coordinated migration.
+Writes use the configured writer and exact native transaction. Graph
+mutations update/rebuild bounded closure atomically. Registry/role eligibility
+is immutable in the current slice. No automatic provider-specific routing,
+impersonation, mutation proof, RLS or distributed cache claims. See ROADMAP.

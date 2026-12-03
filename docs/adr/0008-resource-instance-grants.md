@@ -1,5 +1,7 @@
 # ADR 0008: Resource-instance grants
 
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
+
 Accept initial opt-in GBAC through Permission::with_grants. A grant has a
 tenant-qualified permission ID, typed resource ID, direct principal or
 userset, Allow/Deny effect and half-open validity window. Independent grant

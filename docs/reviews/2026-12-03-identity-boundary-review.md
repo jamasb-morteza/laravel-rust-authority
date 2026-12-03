@@ -1,5 +1,7 @@
 # AUTH-B09/B10 — Retrospective architecture and implementation review
 
+**Superseding decision:** No released API or real data exists. The legacy mapping, backfill and forward-only migration proposals in this historical review are obsolete. Follow the single-schema pre-release rule in ROADMAP.md and ADR 0009/0010 instead.
+
 Date: 2026-12-03
 Baseline: f6498b4 (existing branch main).
 Scope: existing workspace, core/relational/Laravel/facade crates, six
@@ -30,7 +32,7 @@ emulate standalone with a fabricated TenantId.
 | ID | Priority | Existing evidence | Required change / status |
 |---|---|---|---|
 | RV-01 | P0 | core identity.rs: Context requires TenantId and PrincipalId; PrincipalId contains only a scalar | Implemented new typed boundary/identity foundation. Legacy context remains until cutover. |
-| RV-02 | P0 | core lib.rs: Resource has associated Tenant and Principal types, mandatory TENANT_FIELD; schema and bind_rules always validate and compare tenant column | Replace with registered resource descriptor and validated standalone/tenant ownership mapping; no fake tenant or nullable wildcard. Pending B10.03. |
+| RV-02 | P0 | core lib.rs: Resource has associated Tenant and Principal types, mandatory TENANT_FIELD; schema and bind_rules always validate and compare tenant column | Implemented: Resource has no Tenant/Principal associated types and an optional validated tenant field/kind; TenantResource preserves old tenant APIs. Standalone and tenant-aware identity binding share the same Plan/SQL compiler. Broader stores/migration pending. |
 | RV-03 | P0 | core typed.rs and lib.rs: eq_principal/Operand::Principal compare bare ID with one associated type | Introduce typed subject identity/attributes and ownership mappings. Same-ID User/Contact must not match. Mixed ID kinds per ability must be supported. Pending B09.05. |
 | RV-04 | P0 | permissions.rs: catalog validates static keys per resource, not unique resource/model aliases application-wide | Integrate registry and resource/ability mapping; reserve internal SQL namespaces and verify unique resource identities. Pending. |
 | RV-05 | P0 | migrations 000001-000006: tenant_key required; principal_key encodes ID representation only | Forward boundary/identity migration; preserve all legacy tenants, versions and facts under verified type mapping. No silent User mapping or tenant flattening. Pending. |
@@ -118,3 +120,63 @@ No storage schema has changed in this review commit.
 Do not rewrite historical migrations, silently map old scalar IDs to
 User, flatten tenants, or introduce a legacy fallback for multi-entity use.
 This review is not the final B09/B10 acceptance gate.
+
+## Follow-up implementation — AUTH-B09.02 / B10.02 / B10.03 (2026-12-03)
+
+The next implementation slice is now in the existing Core/Relational/Laravel
+path; it is not a parallel authorization engine.
+
+### Resource contract
+
+- Removed Tenant and Principal associated types from Resource.
+- Added APPLICATION_KEY/STORAGE_KEY and optional TENANT_FIELD/TENANT_KIND.
+- Added TenantResource as a compatibility-only extension for the original
+  scalar Context, compile, VersionedPolicy and tenant-scoped repositories.
+- Validated tenant compatibility metadata before legacy compile/versioned
+  policy construction; invalid legacy contracts fail closed instead of
+  panicking or producing a usable scope.
+- Standalone resources implement Resource only. No TenantId or tenant column
+  is part of their Resource or bind_authorization API.
+
+### Verified context and identity-aware ABAC
+
+- Added AuthorizationContext alias for the verified direct actor context.
+  Actor and effective-principal accessors are distinct; current construction
+  intentionally only permits actor == principal. No impersonation setter.
+- Added TypedIdentityField with eq_principal and eq_identity.
+- Added static Text value/schema support for registered entity aliases.
+- Added identity-aware predicate and native SQL lowering:
+  discriminator equality + matching native BIGINT/UUID equality + NULL for
+  the unused native ID column.
+- bind_authorization checks application/storage boundary and enforces a
+  mandatory tenant equality for tenant-mapped resources. A standalone
+  context cannot bind a tenant resource, and a tenant context cannot bind a
+  resource without a tenant mapping.
+- New binding rejects legacy scalar Principal operands; no unsafe ID-only
+  comparison fallback is available.
+
+### Verification
+
+- Core unit tests: 22 passed.
+- Compile-fail doctests: 5 passed; positive doctest: 1 passed.
+- Clippy strict mode and workspace check passed.
+- Live PostgreSQL integration passed on the isolated ephemeral cluster.
+- authority_test_documents has no tenant_id column. SQL scope and point
+  checks allow User:42, deny Contact:42 and mismatched owner IDs, enforce
+  locked-row denial, allow a UUID ServiceAccount:42 through the same table,
+  and support an explicit fixed Contact:42 identity predicate.
+- Core verifies the same identity-aware policy under a verified tenant
+  boundary and rejects tenant/app/storage mismatches.
+- No migration was created; historical 000001-000006 and stored authorization
+  facts remain unchanged.
+
+### Remaining limitations and next gate
+
+This completes the first Resource/Context/ABAC execution slice only.
+Authentication and membership are still host responsibilities. No provider
+adapter, impersonation/delegation proof, standalone RBAC/direct permissions,
+standalone ReBAC/GBAC, standalone revision store/cache or persistence
+migration is claimed. Existing authorization stores remain TenantResource
+compatibility APIs. The next work is the coordinated identity/boundary
+storage model and RBAC/direct-permission cutover, followed by ReBAC/GBAC
+and boundary-aware revisions/cache. Do not start delegation yet.

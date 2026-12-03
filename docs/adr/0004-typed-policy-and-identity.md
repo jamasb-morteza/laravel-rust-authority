@@ -1,5 +1,7 @@
 # ADR 0004: Typed static DSL and generic identifier representations
 
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
+
 Accepted, experimental. Laravel 0.1.5 supports native bigint/UUID binding and
 decoding, grouped query conditions, comparison operators and pluck. Rust
 associated types and resource-branded builders prevent mismatched abilities,

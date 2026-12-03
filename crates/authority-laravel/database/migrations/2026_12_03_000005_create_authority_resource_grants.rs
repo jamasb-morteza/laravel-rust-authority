@@ -4,7 +4,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.query(
         "CREATE TABLE authority_resource_grants (
             id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-            tenant_key TEXT COLLATE \"C\" NOT NULL,
+            boundary_key TEXT COLLATE \"C\" NOT NULL,
             permission_id BIGINT NOT NULL,
             object_id_bigint BIGINT,
             object_id_uuid UUID,
@@ -20,18 +20,20 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
             revoked_at TIMESTAMPTZ,
             CHECK ((object_id_bigint IS NULL) <> (object_id_uuid IS NULL)),
-            CHECK ((subject_type = 'principal') = (subject_relation IS NULL)),
+            subject_id_kind SMALLINT GENERATED ALWAYS AS (CASE WHEN left(subject_key,4) = 'i64:' THEN 1 ELSE 2 END) STORED,
+            FOREIGN KEY (boundary_key,subject_type,subject_id_kind) REFERENCES authority_entity_types(boundary_key,entity_type,id_kind),
             CHECK (isfinite(starts_at) AND (expires_at IS NULL OR
                 (isfinite(expires_at) AND expires_at > starts_at))),
-            FOREIGN KEY (tenant_key, permission_id)
-                REFERENCES authority_permissions(tenant_key, id) ON DELETE CASCADE
+            object_id_kind SMALLINT GENERATED ALWAYS AS (CASE WHEN object_id_bigint IS NOT NULL THEN 1 ELSE 2 END) STORED,
+            FOREIGN KEY (boundary_key, permission_id, object_id_kind)
+                REFERENCES authority_permissions(boundary_key, id, resource_id_kind) ON DELETE CASCADE
         )",
     ).statement().await?;
     tx.query("CREATE INDEX authority_grants_bigint_idx
-        ON authority_resource_grants (tenant_key, permission_id, object_id_bigint, effect)
+        ON authority_resource_grants (boundary_key, permission_id, object_id_bigint, effect)
         WHERE revoked_at IS NULL AND object_id_bigint IS NOT NULL").statement().await?;
     tx.query("CREATE INDEX authority_grants_uuid_idx
-        ON authority_resource_grants (tenant_key, permission_id, object_id_uuid, effect)
+        ON authority_resource_grants (boundary_key, permission_id, object_id_uuid, effect)
         WHERE revoked_at IS NULL AND object_id_uuid IS NOT NULL").statement().await?;
     Ok(())
 }

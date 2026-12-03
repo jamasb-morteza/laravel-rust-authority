@@ -1,0 +1,121 @@
+//! Consumer-facing example. No internal crate imports or tenant model.
+use laravel_authority::*;
+
+struct User;
+impl EntityModel for User {
+    type Id = i64;
+    const ALIAS: &'static str = "user";
+}
+struct Contact;
+impl EntityModel for Contact {
+    type Id = i64;
+    const ALIAS: &'static str = "contact";
+}
+struct Document;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ability {
+    View,
+}
+impl Resource for Document {
+    type Id = i64;
+    type Ability = Ability;
+    const TABLE: &'static str = "documents";
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = BoundaryConfig::new("example", "primary", BoundaryMode::Standalone)?;
+    let registry = IdentityRegistry::new(
+        config,
+        vec![
+            EntityType {
+                alias: User::ALIAS,
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: Contact::ALIAS,
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: Document::AUTHORITY_KEY,
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    resource: true,
+                    relationship_node: true,
+                    ..Default::default()
+                },
+            },
+        ],
+    )?;
+    let boundary = config.resolve(None)?;
+    // Example values only. Real hosts must verify current authenticated actor.
+    let user = registry.resolve_model(boundary, ModelId::<User>::new(42))?;
+    let contact = registry.resolve_model(boundary, ModelId::<Contact>::new(42))?;
+    assert_ne!(user, contact);
+    let ctx = registry.from_verified_direct_actor(user)?;
+    assert!(registry.from_verified_direct_actor(contact).is_err());
+    let owner = TypedMorphField::<Document, i64>::new("owner_type", "owner_id");
+    let locked = TypedField::<Document, bool>::new("locked");
+    let rules = vec![
+        Rule::allow(Ability::View, owner.eq_principal()),
+        Rule::deny(Ability::View, locked.eq(true)),
+    ];
+    let policy = ValidatedPolicy::new(rules.clone())?;
+    let plan = policy.bind_authorization(&ctx, Ability::View)?;
+    let row = Row::from([
+        ("id", Value::Integer(1)),
+        ("owner_type", Value::Text("user")),
+        ("owner_id", Value::Integer(42)),
+        ("locked", Value::Boolean(false)),
+    ]);
+    assert!(plan.check(&row).allowed());
+    let mut contact_row = row;
+    contact_row.insert("owner_type", Value::Text("contact"));
+    assert!(!plan.check(&contact_row).allowed());
+
+    #[cfg(feature = "laravel")]
+    {
+        // App-owned connection name. Host registers the native provider, runs
+        // migrations on this connection, provisions the boundary and catalog.
+        let authority = Authority::new(registry, "postgres").map_err(|e| format!("{e:?}"))?;
+        let _provider = AuthorityServiceProvider::new(authority.clone());
+        let catalog = PermissionCatalog::<Document>::new(vec![
+            Permission::new(Ability::View, "documents.view")
+                .with_grants()
+                .with_relation("viewer"),
+        ])?;
+        let _rbac = authority.rbac(catalog.clone());
+        let _grants = authority.grants(catalog.clone());
+        let _relations = authority.relationships();
+        let _policy = authority
+            .policy_with_permissions(1, Ability::View, rules, catalog, 64)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}

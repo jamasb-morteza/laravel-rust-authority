@@ -16,12 +16,14 @@ pub enum Kind {
     Integer,
     Boolean,
     Uuid,
+    Text,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
     Integer(i64),
     Boolean(bool),
     Uuid(Uuid),
+    Text(&'static str),
 }
 impl Value {
     pub fn kind(self) -> Kind {
@@ -29,6 +31,7 @@ impl Value {
             Self::Integer(_) => Kind::Integer,
             Self::Boolean(_) => Kind::Boolean,
             Self::Uuid(_) => Kind::Uuid,
+            Self::Text(_) => Kind::Text,
         }
     }
 }
@@ -40,20 +43,20 @@ pub struct Field {
 pub trait Resource: 'static {
     type Ability: Copy + Eq;
     type Id: Identifier;
-    type Tenant: Identifier;
-    type Principal: Identifier;
     const TABLE: &'static str;
     /// Stable authorization namespace; defaults to the physical table name.
     const AUTHORITY_KEY: &'static str = Self::TABLE;
-    const TENANT_FIELD: &'static str;
+    /// Optional tenant column. None is the normal standalone contract.
+    const TENANT_FIELD: Option<&'static str> = None;
+    const TENANT_KIND: Option<Kind> = None;
     const ID_FIELD: &'static str = "id";
     const FIELDS: &'static [Field];
 }
-pub type ResourceContext<R> = Context<<R as Resource>::Tenant, <R as Resource>::Principal>;
+
 #[derive(Debug, Clone, Copy)]
 pub enum Operand {
     Literal(Value),
-    Principal,
+    PrincipalOf(&'static str, Kind),
     Tenant,
     Field(&'static str),
 }
@@ -96,6 +99,22 @@ pub enum Expr {
     Compare(&'static str, Compare, Operand),
     TypedCompare(&'static str, Kind, Compare, Operand),
     In(&'static str, Vec<Value>),
+    MorphPrincipal {
+        entity_type_field: &'static str,
+        id_field: &'static str,
+        id_kind: Kind,
+    },
+    IdentityPrincipal {
+        entity_type_field: &'static str,
+        bigint_id_field: &'static str,
+        uuid_id_field: &'static str,
+    },
+    IdentityEquals {
+        entity_type_field: &'static str,
+        bigint_id_field: &'static str,
+        uuid_id_field: &'static str,
+        identity: EntityIdentity,
+    },
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Not(Box<Expr>),
@@ -111,11 +130,21 @@ pub struct Rule<R: Resource> {
     pub effect: Effect,
     pub when: Expr,
 }
+impl<R: Resource> Clone for Rule<R> {
+    fn clone(&self) -> Self {
+        Self {
+            ability: self.ability,
+            effect: self.effect,
+            when: self.when.clone(),
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidSchema,
     InvalidExpression,
     ComplexityLimit,
+    BoundaryMismatch,
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,7 +168,7 @@ impl Decision {
 pub enum Reason {
     Allowed,
     MissingOrInvalidAttribute,
-    TenantBoundary,
+    AuthorizationBoundary,
     ExplicitDeny,
     RequiredConstraint,
     NoApplicableAllow,
@@ -162,7 +191,8 @@ pub enum PermissionEffect {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionCheck {
-    pub tenant_key: String,
+    pub boundary_key: String,
+    pub principal_type: &'static str,
     pub principal_key: String,
     pub resource_key: &'static str,
     pub permission_key: &'static str,
@@ -182,20 +212,47 @@ pub enum Predicate {
     Any(Vec<Predicate>),
     Not(Box<Predicate>),
     Required(&'static str, Kind),
+    IdentityShape {
+        entity_type_field: &'static str,
+        bigint_id_field: &'static str,
+        uuid_id_field: &'static str,
+    },
+    IdentityEquals {
+        entity_type_field: &'static str,
+        bigint_id_field: &'static str,
+        uuid_id_field: &'static str,
+        identity: EntityIdentity,
+    },
     Permission(PermissionCheck),
 }
 pub struct Plan<R: Resource> {
+    context: AuthorizationContext,
     predicate: Predicate,
     requires_permission_state: bool,
     required: BTreeMap<&'static str, Kind>,
+    required_shapes: Vec<Predicate>,
     boundary: Predicate,
+    boundary_reason: Reason,
     allow: Predicate,
     deny: Predicate,
     constraints: Predicate,
     _resource: PhantomData<R>,
 }
 pub type Row = BTreeMap<&'static str, Value>;
+
+struct BindContext {
+    context: AuthorizationContext,
+    boundary: Predicate,
+    boundary_reason: Reason,
+    principal: EntityIdentity,
+    tenant: Option<Value>,
+}
+
 impl<R: Resource> Plan<R> {
+    pub const fn context(&self) -> AuthorizationContext {
+        self.context
+    }
+
     pub fn predicate(&self) -> &Predicate {
         &self.predicate
     }
@@ -210,6 +267,7 @@ impl<R: Resource> Plan<R> {
             .iter()
             .map(|(n, k)| Predicate::Required(n, *k))
             .collect();
+        clauses.extend(self.required_shapes.clone());
         clauses.extend([
             self.boundary.clone(),
             self.allow.clone(),
@@ -226,11 +284,15 @@ impl<R: Resource> Plan<R> {
             .required
             .iter()
             .any(|(name, kind)| row.get(name).is_none_or(|v| v.kind() != *kind))
+            || self
+                .required_shapes
+                .iter()
+                .any(|shape| evaluate(shape, row) != Some(true))
         {
             (Decision::Indeterminate, Reason::MissingOrInvalidAttribute)
         } else {
             match evaluate(&self.boundary, row) {
-                Some(false) => (Decision::Denied, Reason::TenantBoundary),
+                Some(false) => (Decision::Denied, self.boundary_reason),
                 None => (Decision::Indeterminate, Reason::MissingOrInvalidAttribute),
                 Some(true) => {
                     let deny = evaluate(&self.deny, row);
@@ -297,6 +359,44 @@ fn evaluate(p: &Predicate, row: &Row) -> Option<bool> {
         }
         Predicate::Not(p) => evaluate(p, row).map(|value| !value),
         Predicate::Required(n, k) => Some(row.get(n).is_some_and(|v| v.kind() == *k)),
+        Predicate::IdentityShape {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+        } => Some(
+            matches!(row.get(entity_type_field), Some(Value::Text(_)))
+                && matches!(
+                    (row.get(bigint_id_field), row.get(uuid_id_field)),
+                    (Some(Value::Integer(_)), None) | (None, Some(Value::Uuid(_)))
+                ),
+        ),
+        Predicate::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            identity,
+        } => {
+            let entity_type = row.get(entity_type_field)?;
+            if *entity_type != Value::Text(identity.entity_type()) {
+                return Some(false);
+            }
+            match identity.id() {
+                SecurityId::BigInt(id) => {
+                    if row.contains_key(uuid_id_field) {
+                        Some(false)
+                    } else {
+                        Some(row.get(bigint_id_field) == Some(&Value::Integer(id)))
+                    }
+                }
+                SecurityId::Uuid(id) => {
+                    if row.contains_key(bigint_id_field) {
+                        Some(false)
+                    } else {
+                        Some(row.get(uuid_id_field) == Some(&Value::Uuid(id)))
+                    }
+                }
+            }
+        }
         Predicate::Permission(_) => None,
     }
 }
@@ -310,7 +410,25 @@ fn identifier(s: &str) -> bool {
 }
 type Schema = BTreeMap<&'static str, Kind>;
 fn schema<R: Resource>() -> Result<Schema, Error> {
-    if !identifier(R::TABLE) || R::FIELDS.len() > 256 {
+    if matches!(
+        R::TABLE,
+        "authority_boundaries"
+            | "authority_entity_types"
+            | "authority_roles"
+            | "authority_permissions"
+            | "authority_role_permissions"
+            | "authority_principal_roles"
+            | "authority_principal_permissions"
+            | "authority_role_inheritance"
+            | "authority_role_closure"
+            | "authority_role_entity_types"
+            | "authority_relationship_tuples"
+            | "authority_relationship_closure"
+            | "authority_resource_grants"
+    ) || !identifier(R::TABLE)
+        || !identifier(R::AUTHORITY_KEY)
+        || R::FIELDS.len() > 256
+    {
         return Err(Error::InvalidSchema);
     }
     let mut schema = Schema::new();
@@ -319,14 +437,21 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
             return Err(Error::InvalidSchema);
         }
     }
-    if R::ID_FIELD == R::TENANT_FIELD
-        || schema.get(R::ID_FIELD) != Some(&R::Id::KIND)
-        || schema.get(R::TENANT_FIELD) != Some(&R::Tenant::KIND)
-    {
+    if schema.get(R::ID_FIELD) != Some(&R::Id::KIND) {
         return Err(Error::InvalidSchema);
+    }
+    match (R::TENANT_FIELD, R::TENANT_KIND) {
+        (None, None) => {}
+        (Some(field), Some(kind))
+            if matches!(kind, Kind::Integer | Kind::Uuid)
+                && field != R::ID_FIELD
+                && identifier(field)
+                && schema.get(field) == Some(&kind) => {}
+        _ => return Err(Error::InvalidSchema),
     }
     Ok(schema)
 }
+
 fn spend(budget: &mut usize, amount: usize) -> Result<(), Error> {
     *budget = budget.checked_sub(amount).ok_or(Error::ComplexityLimit)?;
     Ok(())
@@ -346,8 +471,13 @@ fn validate_expr<R: Resource>(
         let kind = field(n)?;
         let other = match rhs {
             Operand::Literal(v) => v.kind(),
-            Operand::Principal => R::Principal::KIND,
-            Operand::Tenant => R::Tenant::KIND,
+            Operand::PrincipalOf(alias, kind) => {
+                if !identifier(alias) || !matches!(kind, Kind::Integer | Kind::Uuid) {
+                    return Err(Error::InvalidExpression);
+                }
+                *kind
+            }
+            Operand::Tenant => R::TENANT_KIND.ok_or(Error::InvalidExpression)?,
             Operand::Field(n) => field(n)?,
         };
         if kind != other || !op.accepts(kind) {
@@ -364,6 +494,42 @@ fn validate_expr<R: Resource>(
                 return Err(Error::InvalidExpression);
             }
             comparison(n, *op, v)
+        }
+        Expr::MorphPrincipal {
+            entity_type_field,
+            id_field,
+            id_kind,
+        } => {
+            if field(entity_type_field)? != Kind::Text
+                || field(id_field)? != *id_kind
+                || !matches!(id_kind, Kind::Integer | Kind::Uuid)
+                || entity_type_field == id_field
+            {
+                return Err(Error::InvalidExpression);
+            }
+            Ok(())
+        }
+        Expr::IdentityPrincipal {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+        }
+        | Expr::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            ..
+        } => {
+            if field(entity_type_field)? != Kind::Text
+                || field(bigint_id_field)? != Kind::Integer
+                || field(uuid_id_field)? != Kind::Uuid
+                || entity_type_field == bigint_id_field
+                || entity_type_field == uuid_id_field
+                || bigint_id_field == uuid_id_field
+            {
+                return Err(Error::InvalidExpression);
+            }
+            Ok(())
         }
         Expr::In(n, vs) => {
             let k = field(n)?;
@@ -413,24 +579,54 @@ impl<R: Resource> ValidatedPolicy<R> {
         let schema = validate(&rules)?;
         Ok(Self { rules, schema })
     }
-    pub fn bind(&self, ctx: &ResourceContext<R>, ability: R::Ability) -> Plan<R> {
-        bind_rules(ctx, ability, &self.rules, &self.schema)
+
+    /// Bind an identity-aware policy to a trusted direct actor context.
+    /// The host adapter validates the application/storage binding. Standalone
+    /// resources have no tenant column.
+    pub fn bind_authorization(
+        &self,
+        ctx: &AuthorizationContext,
+        ability: R::Ability,
+    ) -> Result<Plan<R>, Error> {
+        let boundary = ctx.boundary();
+        let (boundary_predicate, tenant_value) = match (R::TENANT_FIELD, boundary.tenant()) {
+            (None, None) if boundary.is_standalone() => (Predicate::Constant(true), None),
+            (Some(field), Some(id)) if R::TENANT_KIND == Some(id.as_value().kind()) => (
+                Predicate::Compare(field, Compare::Eq, BoundOperand::Value(id.as_value())),
+                Some(id.as_value()),
+            ),
+            _ => return Err(Error::BoundaryMismatch),
+        };
+        validate_identity_context(&self.rules, ctx)?;
+        Ok(bind_rules(
+            ability,
+            &self.rules,
+            &self.schema,
+            BindContext {
+                context: *ctx,
+                boundary: boundary_predicate,
+                boundary_reason: Reason::AuthorizationBoundary,
+                principal: ctx.principal(),
+                tenant: tenant_value,
+            },
+        ))
     }
     /// Bind static ABAC rules and tenant-scoped direct/RBAC permissions into
     /// the same normalized predicate. The row evaluator reports Indeterminate
     /// for database-backed permission nodes; PostgreSQL resolves them.
     pub fn bind_with_permissions(
         &self,
-        ctx: &ResourceContext<R>,
+        ctx: &AuthorizationContext,
         ability: R::Ability,
         catalog: &PermissionCatalog<R>,
-    ) -> Plan<R> {
-        let mut plan = self.bind(ctx, ability);
+    ) -> Result<Plan<R>, Error> {
+        let mut plan = self.bind_authorization(ctx, ability)?;
         if let Some(permission_key) = catalog.key_for(ability) {
             plan.requires_permission_state = true;
             let scope = |effect| PermissionCheck {
-                tenant_key: ctx.tenant().0.revision_key(),
-                principal_key: ctx.principal().0.revision_key(),
+                boundary_key: ctx.boundary().key(),
+                principal_type: ctx.principal().entity_type(),
+                principal_key: ctx.principal().id().key(),
                 resource_key: R::AUTHORITY_KEY,
                 permission_key,
                 relation_key: catalog.relation_for(ability),
@@ -456,58 +652,56 @@ impl<R: Resource> ValidatedPolicy<R> {
             );
             plan.rebuild_predicate();
         }
-        plan
+        Ok(plan)
     }
 }
-/// Validate and bind a static policy set. Prefer ValidatedPolicy for reuse.
-///
-/// ```compile_fail
-/// use authority_core::*;
-/// # fn example<R: Resource<Ability=bool, Tenant=i64, Principal=i64>>() {
-/// let ctx = Context::from_verified_membership(TenantId(1_i64), PrincipalId(1_i64));
-/// let _ = compile::<R>(&ctx, 7_i64, &[]);
-/// # }
-/// ```
+
+/// Validate and bind static rules using the same identity-aware compiler.
 pub fn compile<R: Resource>(
-    ctx: &ResourceContext<R>,
+    ctx: &AuthorizationContext,
     ability: R::Ability,
     rules: &[Rule<R>],
 ) -> Result<Plan<R>, Error> {
-    let schema = validate(rules)?;
-    Ok(bind_rules(ctx, ability, rules, &schema))
+    ValidatedPolicy::new(rules.to_vec())?.bind_authorization(ctx, ability)
 }
 fn bind_rules<R: Resource>(
-    ctx: &ResourceContext<R>,
     ability: R::Ability,
     rules: &[Rule<R>],
     schema: &Schema,
+    context: BindContext,
 ) -> Plan<R> {
-    let mut required = Schema::from([
-        (R::TENANT_FIELD, R::Tenant::KIND),
-        (R::ID_FIELD, R::Id::KIND),
-    ]);
+    let mut required = Schema::from([(R::ID_FIELD, R::Id::KIND)]);
+    if let (Some(field), Some(kind)) = (R::TENANT_FIELD, R::TENANT_KIND) {
+        required.insert(field, kind);
+    }
+    let mut required_shapes = Vec::new();
     let (mut allows, mut denies, mut constraints) = (Vec::new(), Vec::new(), Vec::new());
     for r in rules.iter().filter(|r| r.ability == ability) {
-        let p = bind_expr::<R>(&r.when, ctx, schema, &mut required);
+        collect_identity_shapes(&r.when, &mut required_shapes);
+        let p = bind_expr(
+            &r.when,
+            schema,
+            &mut required,
+            context.principal,
+            context.tenant,
+        );
         match r.effect {
             Effect::Allow => allows.push(p),
             Effect::Deny => denies.push(p),
             Effect::Require => constraints.push(p),
         }
     }
-    let boundary = Predicate::Compare(
-        R::TENANT_FIELD,
-        Compare::Eq,
-        BoundOperand::Value(ctx.tenant().0.as_value()),
-    );
     let allow = normalize_group(allows, false);
     let deny = normalize_group(denies, false);
     let constraints = normalize_group(constraints, true);
     let mut plan = Plan {
+        context: context.context,
         predicate: Predicate::Constant(false),
         requires_permission_state: false,
         required,
-        boundary,
+        required_shapes,
+        boundary: context.boundary,
+        boundary_reason: context.boundary_reason,
         allow,
         deny,
         constraints,
@@ -516,6 +710,71 @@ fn bind_rules<R: Resource>(
     plan.rebuild_predicate();
     plan
 }
+
+fn collect_identity_shapes(expr: &Expr, shapes: &mut Vec<Predicate>) {
+    match expr {
+        Expr::IdentityPrincipal {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+        }
+        | Expr::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            ..
+        } => {
+            let shape = Predicate::IdentityShape {
+                entity_type_field,
+                bigint_id_field,
+                uuid_id_field,
+            };
+            if !shapes.contains(&shape) {
+                shapes.push(shape);
+            }
+        }
+        Expr::All(children) | Expr::Any(children) => {
+            for child in children {
+                collect_identity_shapes(child, shapes);
+            }
+        }
+        Expr::Not(child) => collect_identity_shapes(child, shapes),
+        _ => {}
+    }
+}
+
+fn validate_identity_context<R: Resource>(
+    rules: &[Rule<R>],
+    ctx: &DirectIdentityContext,
+) -> Result<(), Error> {
+    fn walk(expr: &Expr, boundary: AuthorizationBoundary) -> Result<(), Error> {
+        match expr {
+            Expr::IdentityEquals { identity, .. } if identity.boundary() != boundary => {
+                Err(Error::BoundaryMismatch)
+            }
+            Expr::Eq(_, Operand::Tenant)
+            | Expr::Compare(_, _, Operand::Tenant)
+            | Expr::TypedCompare(_, _, _, Operand::Tenant)
+                if boundary.tenant().is_none() =>
+            {
+                Err(Error::BoundaryMismatch)
+            }
+            Expr::All(children) | Expr::Any(children) => {
+                for child in children {
+                    walk(child, boundary)?;
+                }
+                Ok(())
+            }
+            Expr::Not(child) => walk(child, boundary),
+            _ => Ok(()),
+        }
+    }
+    for rule in rules {
+        walk(&rule.when, ctx.boundary())?;
+    }
+    Ok(())
+}
+
 // Normalization happens AFTER collecting required fields: constant folding may
 // not weaken the fail-closed missing/null contract.
 fn normalize_group(ps: Vec<Predicate>, all: bool) -> Predicate {
@@ -543,21 +802,28 @@ fn negate(p: Predicate) -> Predicate {
         p => Predicate::Not(Box::new(p)),
     }
 }
-fn bind_expr<R: Resource>(
+fn bind_expr(
     e: &Expr,
-    ctx: &ResourceContext<R>,
     schema: &Schema,
     required: &mut Schema,
+    principal: EntityIdentity,
+    tenant: Option<Value>,
 ) -> Predicate {
     let bind_compare = |n: &'static str, op, operand: &Operand, required: &mut Schema| {
-        // Only called with a schema-validated expression, so all keys exist.
         if let Some(k) = schema.get(n) {
             required.insert(n, *k);
         }
         let operand = match operand {
             Operand::Literal(v) => BoundOperand::Value(*v),
-            Operand::Principal => BoundOperand::Value(ctx.principal().0.as_value()),
-            Operand::Tenant => BoundOperand::Value(ctx.tenant().0.as_value()),
+            Operand::PrincipalOf(alias, kind) => {
+                if principal.entity_type() != *alias || principal.id().as_value().kind() != *kind {
+                    return Predicate::Constant(false);
+                }
+                BoundOperand::Value(principal.id().as_value())
+            }
+            Operand::Tenant => tenant
+                .map(BoundOperand::Value)
+                .unwrap_or(BoundOperand::Value(Value::Boolean(false))),
             Operand::Field(n) => {
                 if let Some(k) = schema.get(n) {
                     required.insert(n, *k);
@@ -579,15 +845,61 @@ fn bind_expr<R: Resource>(
                 .collect(),
             false,
         ),
+        Expr::MorphPrincipal {
+            entity_type_field,
+            id_field,
+            id_kind,
+        } => {
+            required.insert(entity_type_field, Kind::Text);
+            required.insert(id_field, *id_kind);
+            if principal.id().as_value().kind() != *id_kind {
+                Predicate::Constant(false)
+            } else {
+                Predicate::All(vec![
+                    Predicate::Compare(
+                        entity_type_field,
+                        Compare::Eq,
+                        BoundOperand::Value(Value::Text(principal.entity_type())),
+                    ),
+                    Predicate::Compare(
+                        id_field,
+                        Compare::Eq,
+                        BoundOperand::Value(principal.id().as_value()),
+                    ),
+                ])
+            }
+        }
+        Expr::IdentityPrincipal {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+        } => Predicate::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            identity: principal,
+        },
+        Expr::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            identity,
+        } => Predicate::IdentityEquals {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            identity: *identity,
+        },
         Expr::All(ps) | Expr::Any(ps) => {
             let children = ps
                 .iter()
-                .map(|p| bind_expr::<R>(p, ctx, schema, required))
+                .map(|p| bind_expr(p, schema, required, principal, tenant))
                 .collect();
             normalize_group(children, matches!(e, Expr::All(_)))
         }
-        Expr::Not(p) => negate(bind_expr::<R>(p, ctx, schema, required)),
+        Expr::Not(p) => negate(bind_expr(p, schema, required, principal, tenant)),
     }
 }
+
 #[cfg(test)]
 mod tests;

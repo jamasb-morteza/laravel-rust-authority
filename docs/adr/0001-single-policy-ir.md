@@ -1,4 +1,6 @@
 # ADR 0001: One validated policy representation
+
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
 Accepted for initial slice. Warrant motivates relational filtering; Cedar motivates
 default deny and deny precedence; OpenFGA motivates future relationship tuples.
 Use our restricted IR for both evaluators; do not embed a separate policy server.

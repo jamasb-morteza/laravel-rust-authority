@@ -1,19 +1,19 @@
 //! Authoritative revision fencing and bounded immutable-plan caching.
-use crate::{AuthorizedQuery, query_on};
+use crate::{Authority, AuthorizedQuery, query_on};
 use authority_core::{
-    Identifier, PermissionCatalog, Plan, Resource, ResourceContext, Rule, TenantId,
-    ValidatedPolicy, Value,
+    AuthorizationBoundary, AuthorizationContext, EntityIdentity, IdKind, PermissionCatalog, Plan,
+    Resource, Rule, ValidatedPolicy,
 };
 use laravel::{
     abort_with,
-    db::{self, AnyTransaction, col, values},
+    db::{self, AnyTransaction, col},
 };
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
 
-const TABLE: &str = "authority_tenant_revisions";
+const TABLE: &str = "authority_boundaries";
 
 #[derive(db::FromRow)]
 struct State {
@@ -23,42 +23,63 @@ struct State {
 
 /// Trusted host administration API. Authorize the administrative action before
 /// calling. All affected authorization state must be in the same transaction.
-pub struct RevisionStore;
+pub struct RevisionStore {
+    authority: Authority,
+}
 impl RevisionStore {
+    pub fn new(authority: Authority) -> Self {
+        Self { authority }
+    }
     /// Explicit provisioning; never replaces an existing revision.
-    pub async fn initialize_tenant<I: Identifier>(
-        tenant: TenantId<I>,
+    pub async fn initialize(
+        &self,
+        boundary: AuthorizationBoundary,
         policy_version: i64,
     ) -> laravel::Result<()> {
-        if policy_version <= 0 {
-            return Err(abort_with(500, "Invalid policy version"));
+        let registry = self.authority.registry();
+        if policy_version <= 0 || !registry.config().accepts(boundary) {
+            return Err(abort_with(422, "Invalid boundary configuration"));
         }
-        db::default_connection()?
-            .table(TABLE)
-            .insert(values! {
-                tenant_key: tenant.0.revision_key(), policy_version: policy_version, revision: 0_i64
-            })
-            .await?;
-        Ok(())
+        let boundary_key = boundary.key();
+        self.authority.connection(boundary)?.transaction(async |tx| {
+            db::query!(tx, "INSERT INTO authority_boundaries (boundary_key, policy_version)
+                VALUES ({boundary_key}, {policy_version})").insert().await?;
+            for entry in registry.entries() {
+                let entity_type = entry.alias;
+                let id_kind = match entry.id_kind { IdKind::BigInt => 1_i16, IdKind::Uuid => 2_i16 };
+                let e = entry.eligibility;
+                let principal=e.principal; let actor=e.actor; let resource=e.resource;
+                let relationship_node=e.relationship_node; let delegator=e.delegator;
+                let delegation_recipient=e.delegation_recipient;
+                db::query!(tx, "INSERT INTO authority_entity_types
+                    (boundary_key,entity_type,id_kind,principal,actor,resource,relationship_node,delegator,delegation_recipient)
+                    VALUES ({boundary_key},{entity_type},{id_kind},{principal},{actor},{resource},{relationship_node},{delegator},{delegation_recipient})").insert().await?;
+            }
+            Ok(())
+        }).await
     }
 
     /// Increment the authoritative tenant revision and execute the trusted
     /// mutation in one native transaction. Failure rolls back both operations.
     /// No external side effects or cross-connection writes inside the callback.
-    pub async fn mutate<I: Identifier, T, F>(tenant: TenantId<I>, change: F) -> laravel::Result<T>
+    pub async fn mutate<T, F>(
+        &self,
+        boundary: AuthorizationBoundary,
+        change: F,
+    ) -> laravel::Result<T>
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
-        let connection = db::default_connection()?;
-        let tenant_key = tenant.0.revision_key();
+        let connection = self.authority.connection(boundary)?;
+        let boundary_key = boundary.key();
         connection
             .transaction(async move |tx| {
                 // Use the transaction handle for the fence and business changes;
                 // do not resolve an ambient default connection inside the callback.
                 let revision = db::query!(
                     tx,
-                    "UPDATE authority_tenant_revisions SET revision = revision + 1
-                 WHERE tenant_key = {tenant_key} RETURNING revision"
+                    "UPDATE authority_boundaries SET revision = revision + 1
+                 WHERE boundary_key = {boundary_key} RETURNING revision"
                 )
                 .scalar::<i64>()
                 .await?;
@@ -70,18 +91,60 @@ impl RevisionStore {
             .await
     }
 
+    /// Remove all authorization facts referencing an entity and perform the
+    /// host's domain deletion in the same writer transaction. The host must
+    /// authorize deletion and prevent concurrent re-creation/issuance against
+    /// the deleted ID. Revoked grants remain inert historical records.
+    pub async fn remove_entity<T, F>(
+        &self,
+        identity: EntityIdentity,
+        delete_domain_entity: F,
+    ) -> laravel::Result<T>
+    where
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
+    {
+        let boundary = identity.boundary();
+        let boundary_key = boundary.key();
+        let entity_type = identity.entity_type();
+        let entity_key = identity.id().key();
+        let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
+        self.mutate(boundary,async |tx| {
+            require_identity(tx,boundary,identity,Eligibility::Any).await?;
+            db::query!(tx,"DELETE FROM authority_principal_roles WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
+            db::query!(tx,"DELETE FROM authority_principal_permissions WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
+            db::query!(tx,"DELETE FROM authority_relationship_tuples WHERE boundary_key={boundary_key}
+                AND ((subject_type={entity_type} AND subject_key={entity_key})
+                    OR (object_type={entity_type} AND object_key={entity_key}))").statement().await?;
+            crate::relationships::rebuild_relationship_closure(tx,&boundary_key).await?;
+            db::query!(tx,"UPDATE authority_resource_grants g SET revoked_at=statement_timestamp()
+                WHERE g.boundary_key={boundary_key} AND g.revoked_at IS NULL
+                AND ((g.subject_type={entity_type} AND g.subject_key={entity_key}) OR
+                    (g.object_id_bigint IS NOT DISTINCT FROM {id_bigint}
+                     AND g.object_id_uuid IS NOT DISTINCT FROM {id_uuid}
+                     AND EXISTS (SELECT 1 FROM authority_permissions p WHERE p.boundary_key=g.boundary_key
+                        AND p.id=g.permission_id AND p.resource_key={entity_type})))").statement().await?;
+            delete_domain_entity(tx).await
+        }).await
+    }
+
     /// Publish a strictly newer static policy version. Rollbacks must publish
     /// under a new version, not reuse an old version.
-    pub async fn publish<I: Identifier>(tenant: TenantId<I>, version: i64) -> laravel::Result<()> {
+    pub async fn publish(
+        &self,
+        boundary: AuthorizationBoundary,
+        version: i64,
+    ) -> laravel::Result<()> {
         if version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
-        let tenant_key = tenant.0.revision_key();
-        Self::mutate(tenant, async |tx| {
+        let boundary_key = boundary.key();
+        self.mutate(boundary, async |tx| {
             let published = db::query!(
                 tx,
-                "UPDATE authority_tenant_revisions SET policy_version = {version}
-                 WHERE tenant_key = {tenant_key} AND policy_version < {version}
+                "UPDATE authority_boundaries SET policy_version = {version}
+                 WHERE boundary_key = {boundary_key} AND policy_version < {version}
                  RETURNING policy_version"
             )
             .scalar::<i64>()
@@ -97,8 +160,8 @@ impl RevisionStore {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
-    tenant: Value,
-    principal: Value,
+    actor: EntityIdentity,
+    principal: EntityIdentity,
     revision: i64,
 }
 type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
@@ -112,6 +175,7 @@ type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
 /// Under READ COMMITTED, a later statement cannot use an old revision after a
 /// committed mutation. This is not a transaction-bound mutation proof.
 pub struct VersionedPolicy<R: Resource> {
+    authority: Authority,
     version: i64,
     ability: R::Ability,
     policy: ValidatedPolicy<R>,
@@ -121,28 +185,31 @@ pub struct VersionedPolicy<R: Resource> {
 }
 impl<R: Resource> VersionedPolicy<R> {
     pub fn new(
+        authority: Authority,
         version: i64,
         ability: R::Ability,
         rules: Vec<Rule<R>>,
         capacity: usize,
     ) -> laravel::Result<Self> {
-        Self::build(version, ability, rules, None, capacity)
+        Self::build(authority, version, ability, rules, None, capacity)
     }
 
     /// Construct a versioned policy whose Allow path also includes registered
     /// direct permissions and tenant-scoped role assignments. Direct Deny
     /// permissions join the explicit-deny path and always take precedence.
     pub fn with_permissions(
+        authority: Authority,
         version: i64,
         ability: R::Ability,
         rules: Vec<Rule<R>>,
         catalog: PermissionCatalog<R>,
         capacity: usize,
     ) -> laravel::Result<Self> {
-        Self::build(version, ability, rules, Some(catalog), capacity)
+        Self::build(authority, version, ability, rules, Some(catalog), capacity)
     }
 
     fn build(
+        authority: Authority,
         version: i64,
         ability: R::Ability,
         rules: Vec<Rule<R>>,
@@ -152,9 +219,11 @@ impl<R: Resource> VersionedPolicy<R> {
         if version <= 0 || !(1..=4096).contains(&capacity) {
             return Err(abort_with(500, "Invalid authority cache configuration"));
         }
+        authority.validate_resource::<R>()?;
         let policy = ValidatedPolicy::new(rules)
             .map_err(|_| abort_with(500, "Invalid authorization policy"))?;
         Ok(Self {
+            authority,
             version,
             ability,
             policy,
@@ -164,11 +233,15 @@ impl<R: Resource> VersionedPolicy<R> {
         })
     }
 
-    pub async fn query(&self, context: &ResourceContext<R>) -> laravel::Result<AuthorizedQuery<R>> {
-        let connection = db::default_connection()?;
+    pub async fn query(
+        &self,
+        context: &AuthorizationContext,
+    ) -> laravel::Result<AuthorizedQuery<R>> {
+        self.authority.validate_context(context)?;
+        let connection = self.authority.connection(context.boundary())?;
         let state = connection
             .table(TABLE)
-            .filter(col("tenant_key").eq(context.tenant().0.revision_key()))
+            .filter(col("boundary_key").eq(context.boundary().key()))
             .use_write_connection()
             .select(["policy_version", "revision"])
             .first::<State>()
@@ -176,8 +249,8 @@ impl<R: Resource> VersionedPolicy<R> {
             .filter(|s| s.policy_version == self.version && s.revision >= 0)
             .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
         let key = Key {
-            tenant: context.tenant().0.as_value(),
-            principal: context.principal().0.as_value(),
+            actor: context.actor(),
+            principal: context.principal(),
             revision: state.revision,
         };
         let cached = self.cache.lock().ok().and_then(|cache| {
@@ -194,8 +267,9 @@ impl<R: Resource> VersionedPolicy<R> {
                         self.policy
                             .bind_with_permissions(context, self.ability, catalog)
                     }
-                    None => self.policy.bind(context, self.ability),
-                };
+                    None => self.policy.bind_authorization(context, self.ability),
+                }
+                .map_err(|_| abort_with(403, "Invalid authorization boundary or policy"))?;
                 let plan = Arc::new(bound);
                 // A poisoned or unavailable local cache is a performance loss,
                 // never a reason to use an unchecked or stale plan.
@@ -211,12 +285,68 @@ impl<R: Resource> VersionedPolicy<R> {
             }
         };
         let fence = db::exists(connection.table(TABLE).filter(
-            col("tenant_key").eq(context.tenant().0.revision_key())
+            col("boundary_key").eq(context.boundary().key())
                 & col("policy_version").eq(self.version)
                 & col("revision").eq(key.revision),
         ));
+        let actor = context.actor();
+        let kind = match actor.id().kind() {
+            IdKind::BigInt => 1_i16,
+            IdKind::Uuid => 2_i16,
+        };
+        let actor_fence = db::exists(
+            connection
+                .table("authority_entity_types")
+                .filter(col("boundary_key").eq(context.boundary().key()))
+                .filter(col("entity_type").eq(actor.entity_type()))
+                .filter(col("id_kind").eq(kind))
+                .filter(col("actor").eq(true))
+                .filter(col("principal").eq(true)),
+        );
         let mut query = query_on(&connection, &plan);
-        query.builder = query.builder.filter(fence);
+        query.builder = query.builder.filter(fence & actor_fence);
         Ok(query)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Eligibility {
+    Any,
+    Principal,
+    RelationshipNode,
+    Object,
+}
+
+pub(crate) async fn require_identity(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    identity: EntityIdentity,
+    position: Eligibility,
+) -> laravel::Result<()> {
+    if identity.boundary() != boundary {
+        return Err(abort_with(403, "Entity belongs to a different boundary"));
+    }
+    let boundary_key = boundary.key();
+    let entity_type = identity.entity_type();
+    let kind = match identity.id().kind() {
+        IdKind::BigInt => 1_i16,
+        IdKind::Uuid => 2_i16,
+    };
+    let principal = matches!(position, Eligibility::Principal);
+    let node = matches!(position, Eligibility::RelationshipNode);
+    let object = matches!(position, Eligibility::Object);
+    let allowed = db::query!(
+        tx,
+        "SELECT EXISTS (SELECT 1 FROM authority_entity_types
+        WHERE boundary_key={boundary_key} AND entity_type={entity_type} AND id_kind={kind}
+        AND (NOT {principal} OR principal)
+        AND (NOT {node} OR relationship_node)
+        AND (NOT {object} OR resource OR relationship_node))"
+    )
+    .scalar::<bool>()
+    .await?;
+    if allowed != Some(true) {
+        return Err(abort_with(403, "Unregistered or ineligible entity"));
+    }
+    Ok(())
 }

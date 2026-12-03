@@ -2,7 +2,7 @@
 //!
 //! These types are framework-independent. They do not authenticate a caller,
 //! resolve host membership, migrate stored facts, or authorize a resource.
-//! The existing tenant-only compiler is not yet wired to these contracts.
+//! The engine consumes these contracts for every authorization model.
 use crate::{Identifier, Uuid, Value};
 use std::marker::PhantomData;
 
@@ -53,11 +53,18 @@ impl SecurityId {
         }
     }
 
+    pub const fn as_value(self) -> Value {
+        match self {
+            Self::BigInt(id) => Value::Integer(id),
+            Self::Uuid(id) => Value::Uuid(id),
+        }
+    }
+
     pub fn from_identifier<I: Identifier>(id: I) -> Result<Self, IdentityError> {
         match id.as_value() {
             Value::Integer(id) => Ok(Self::BigInt(id)),
             Value::Uuid(id) => Ok(Self::Uuid(id)),
-            Value::Boolean(_) => Err(IdentityError::WrongIdKind),
+            Value::Boolean(_) | Value::Text(_) => Err(IdentityError::WrongIdKind),
         }
     }
 
@@ -176,7 +183,7 @@ impl BoundaryConfig {
         })
     }
 
-    fn accepts(self, boundary: AuthorizationBoundary) -> bool {
+    pub fn accepts(self, boundary: AuthorizationBoundary) -> bool {
         self.resolve(boundary.tenant()) == Ok(boundary)
     }
 }
@@ -270,6 +277,12 @@ pub struct DirectIdentityContext {
     actor: EntityIdentity,
     principal: EntityIdentity,
 }
+
+/// Current authorization context alias. The first implementation deliberately
+/// supports direct actor == effective principal only; impersonation requires a
+/// separate trusted proof and is not exposed as a caller-controlled setter.
+pub type AuthorizationContext = DirectIdentityContext;
+
 impl DirectIdentityContext {
     pub const fn actor(self) -> EntityIdentity {
         self.actor
@@ -284,6 +297,7 @@ impl DirectIdentityContext {
 
 /// Immutable application-local registry of trusted type aliases and ID kinds.
 /// Construct at configuration time; never from client-supplied definitions.
+#[derive(Clone)]
 pub struct IdentityRegistry {
     config: BoundaryConfig,
     entries: Vec<EntityType>,
@@ -297,6 +311,9 @@ impl IdentityRegistry {
             if !valid_alias(entry.alias) {
                 return Err(IdentityError::InvalidAlias);
             }
+            if entry.eligibility.actor && !entry.eligibility.principal {
+                return Err(IdentityError::IneligibleEntity);
+            }
             if entries[..i]
                 .iter()
                 .any(|previous| previous.alias == entry.alias)
@@ -309,6 +326,10 @@ impl IdentityRegistry {
 
     pub const fn config(&self) -> BoundaryConfig {
         self.config
+    }
+
+    pub fn entries(&self) -> &[EntityType] {
+        &self.entries
     }
 
     pub fn entity_type(&self, alias: &str) -> Result<&EntityType, IdentityError> {

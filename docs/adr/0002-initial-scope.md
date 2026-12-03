@@ -1,4 +1,6 @@
 # ADR 0002: Restricted initial slice
+
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
 Start with bigint identities, bool/i64 fields, bounded boolean AST, mandatory
 tenant constraint. No nullable attributes or arbitrary SQL. Broader IDs,
 dynamic schemas, graphs, grants, revision stores and cache are future gates.

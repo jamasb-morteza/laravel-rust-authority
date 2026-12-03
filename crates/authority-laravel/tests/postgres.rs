@@ -1,7 +1,7 @@
 use authority_core::*;
 use authority_laravel::{
-    Authority, AuthorityServiceProvider, GrantStore, GrantTerms, ObjectRef, RbacStore,
-    RelationshipStore, RelationshipSubject, RevisionStore, RoleId, VersionedPolicy, query,
+    Authority, AuthorityServiceProvider, GrantStore, GrantTerms, RbacStore, RelationshipStore,
+    RelationshipSubject, RoleId, VersionedPolicy,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::{
@@ -11,6 +11,116 @@ use laravel::{
     db,
     hash::PasswordHash,
 };
+
+struct UuidUserModel;
+impl EntityModel for UuidUserModel {
+    type Id = Uuid;
+    const ALIAS: &'static str = "uuid_user";
+}
+
+fn boundary(id: impl Into<SecurityId>) -> AuthorizationBoundary {
+    let id = id.into();
+    BoundaryConfig::new("default_app", "primary", BoundaryMode::Tenant(id.kind()))
+        .unwrap()
+        .resolve(Some(id))
+        .unwrap()
+}
+fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
+    let mode = b
+        .tenant()
+        .map(|id| BoundaryMode::Tenant(id.kind()))
+        .unwrap_or(BoundaryMode::Standalone);
+    let config = BoundaryConfig::new(b.application(), b.storage(), mode).unwrap();
+    let mut entries = vec![
+        EntityType {
+            alias: "user",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                principal: true,
+                actor: true,
+                ..Default::default()
+            },
+        },
+        EntityType {
+            alias: "contact",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                principal: true,
+                actor: true,
+                ..Default::default()
+            },
+        },
+        EntityType {
+            alias: "uuid_user",
+            id_kind: IdKind::Uuid,
+            eligibility: EntityEligibility {
+                principal: true,
+                actor: true,
+                ..Default::default()
+            },
+        },
+    ];
+    for (alias, id_kind) in [
+        ("authority_test_files", IdKind::BigInt),
+        ("authority_test_deals", IdKind::Uuid),
+        ("documents", IdKind::BigInt),
+        ("team", IdKind::BigInt),
+        ("workspace", IdKind::Uuid),
+        ("folder", IdKind::BigInt),
+        ("depth_node", IdKind::BigInt),
+        ("race_node", IdKind::BigInt),
+        ("group", IdKind::BigInt),
+        ("grant_team", IdKind::BigInt),
+        ("grant_group", IdKind::Uuid),
+    ] {
+        entries.push(EntityType {
+            alias,
+            id_kind,
+            eligibility: EntityEligibility {
+                resource: true,
+                relationship_node: true,
+                ..Default::default()
+            },
+        });
+    }
+    IdentityRegistry::new(config, entries).unwrap()
+}
+fn entity(b: AuthorizationBoundary, alias: &str, id: impl Into<SecurityId>) -> EntityIdentity {
+    fixture_registry(b).resolve(b, alias, id.into()).unwrap()
+}
+fn principal(b: AuthorizationBoundary, id: impl Into<SecurityId>) -> EntityIdentity {
+    let id = id.into();
+    let alias = match id.kind() {
+        IdKind::BigInt => "user",
+        IdKind::Uuid => "uuid_user",
+    };
+    entity(b, alias, id)
+}
+fn resource<R: Resource>(b: AuthorizationBoundary, id: ResourceId<R>) -> EntityIdentity {
+    entity(
+        b,
+        R::AUTHORITY_KEY,
+        SecurityId::from_identifier(id.value()).unwrap(),
+    )
+}
+fn verified_context(b: AuthorizationBoundary, identity: EntityIdentity) -> AuthorizationContext {
+    assert_eq!(b, identity.boundary());
+    fixture_registry(b)
+        .from_verified_direct_actor(identity)
+        .unwrap()
+}
+fn authority_for(b: AuthorizationBoundary) -> Authority {
+    Authority::new(fixture_registry(b), "authority_test").unwrap()
+}
+fn bigint_authority() -> Authority {
+    authority_for(boundary(1_i64))
+}
+fn uuid_authority() -> Authority {
+    authority_for(boundary(Uuid::from_u128(1)))
+}
+async fn initialize(b: AuthorizationBoundary, version: i64) -> laravel::Result<()> {
+    authority_for(b).revisions().initialize(b, version).await
+}
 
 #[derive(Clone, Debug, Authenticatable)]
 struct Member {
@@ -29,10 +139,9 @@ enum Ability {
 impl Resource for File {
     type Ability = Ability;
     type Id = i64;
-    type Tenant = i64;
-    type Principal = i64;
     const TABLE: &'static str = "authority_test_files";
-    const TENANT_FIELD: &'static str = "tenant_id";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
     const FIELDS: &'static [Field] = &[
         Field {
             name: "id",
@@ -52,12 +161,13 @@ impl Resource for File {
         },
     ];
 }
+
 fn rules() -> Vec<Rule<File>> {
     vec![
         Rule {
             ability: Ability::View,
             effect: Effect::Allow,
-            when: Expr::Eq("owner_id", Operand::Principal),
+            when: Expr::Eq("owner_id", Operand::PrincipalOf("user", Kind::Integer)),
         },
         Rule {
             ability: Ability::View,
@@ -66,14 +176,465 @@ fn rules() -> Vec<Rule<File>> {
         },
     ]
 }
+struct StandaloneDocument;
+impl Resource for StandaloneDocument {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_documents";
+    const AUTHORITY_KEY: &'static str = "documents";
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_id_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_id_uuid",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+const DOCUMENT_OWNER: TypedIdentityField<StandaloneDocument> =
+    TypedIdentityField::new("owner_type", "owner_id_bigint", "owner_id_uuid");
+
+async fn standalone_identity_equivalence() -> laravel::Result<()> {
+    let conn = db::default_connection()?;
+    conn.query(
+        "CREATE TABLE authority_test_documents (
+            id BIGINT PRIMARY KEY,
+            owner_type TEXT NOT NULL,
+            owner_id_bigint BIGINT NULL,
+            owner_id_uuid UUID NULL,
+            locked BOOLEAN NOT NULL,
+            CHECK (
+                (owner_id_bigint IS NOT NULL AND owner_id_uuid IS NULL)
+                OR (owner_id_bigint IS NULL AND owner_id_uuid IS NOT NULL)
+            )
+        )",
+    )
+    .statement()
+    .await?;
+    conn.query(
+        "INSERT INTO authority_test_documents
+            (id, owner_type, owner_id_bigint, owner_id_uuid, locked)
+         VALUES
+            (1, 'user', 42, NULL, false),
+            (2, 'contact', 42, NULL, false),
+            (3, 'user', 43, NULL, false),
+            (4, 'user', 42, NULL, true),
+            (5, 'service_account', NULL, '00000000-0000-0000-0000-00000000002a', false),
+            (6, 'user', NULL, '00000000-0000-0000-0000-00000000002a', false)",
+    )
+    .statement()
+    .await?;
+
+    let config = BoundaryConfig::new("authority_demo", "primary", BoundaryMode::Standalone)
+        .map_err(|_| laravel::abort_with(500, "Invalid standalone boundary fixture"))?;
+    let registry = IdentityRegistry::new(
+        config,
+        vec![
+            EntityType {
+                alias: "user",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "contact",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    resource: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "service_account",
+                id_kind: IdKind::Uuid,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "documents",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    resource: true,
+                    relationship_node: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "team",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    principal: true,
+                    relationship_node: true,
+                    ..Default::default()
+                },
+            },
+        ],
+    )
+    .map_err(|_| laravel::abort_with(500, "Invalid identity registry fixture"))?;
+    let boundary = config
+        .resolve(None)
+        .map_err(|_| laravel::abort_with(500, "Invalid standalone boundary"))?;
+    let authority = Authority::new(registry.clone(), "authority_test")?;
+    let actor = registry
+        .resolve(boundary, "user", 42_i64.into())
+        .map_err(|_| laravel::abort_with(500, "Invalid actor identity"))?;
+    let context = registry
+        .from_verified_direct_actor(actor)
+        .map_err(|_| laravel::abort_with(500, "Invalid verified actor context"))?;
+
+    let policy = ValidatedPolicy::new(vec![
+        Rule::allow(Ability::View, DOCUMENT_OWNER.eq_principal()),
+        Rule::deny(
+            Ability::View,
+            TypedField::<StandaloneDocument, bool>::new("locked").eq(true),
+        ),
+    ])
+    .map_err(|_| laravel::abort_with(500, "Invalid standalone policy"))?;
+    let plan = policy
+        .bind_authorization(&context, Ability::View)
+        .map_err(|_| laravel::abort_with(500, "Unable to bind standalone policy"))?;
+    let scope = authority.query(&plan)?;
+    assert_eq!(scope.ids_after(None, 100).await?, vec![1]);
+    assert_eq!(scope.count().await?, 1);
+
+    // A UUID-backed principal can use the same resource schema and compiler.
+    let service_actor = registry
+        .resolve(boundary, "service_account", Uuid::from_u128(42).into())
+        .map_err(|_| laravel::abort_with(500, "Invalid UUID actor identity"))?;
+    let service_context = registry
+        .from_verified_direct_actor(service_actor)
+        .map_err(|_| laravel::abort_with(500, "Invalid UUID actor context"))?;
+    let service_plan = policy
+        .bind_authorization(&service_context, Ability::View)
+        .map_err(|_| laravel::abort_with(500, "Unable to bind UUID principal"))?;
+    let service_scope = authority.query(&service_plan)?;
+    assert_eq!(service_scope.ids_after(None, 100).await?, vec![5]);
+
+    // Same scalar ID, different registered model: Contact:42 is not User:42.
+    let contact = registry
+        .resolve(boundary, "contact", 42_i64.into())
+        .map_err(|_| laravel::abort_with(500, "Invalid contact identity"))?;
+    let contact_policy = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        DOCUMENT_OWNER.eq_identity(contact),
+    )])
+    .map_err(|_| laravel::abort_with(500, "Invalid contact policy"))?;
+    let contact_plan = contact_policy
+        .bind_authorization(&context, Ability::View)
+        .map_err(|_| laravel::abort_with(500, "Unable to bind contact policy"))?;
+    let contact_scope = authority.query(&contact_plan)?;
+    assert_eq!(contact_scope.ids_after(None, 100).await?, vec![2]);
+
+    for (id, expected) in [
+        (1_i64, true),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, false),
+        (6, false),
+    ] {
+        assert_eq!(
+            scope.contains(ResourceId::new(id)).await?,
+            expected,
+            "unexpected authorization result for document {id}"
+        );
+    }
+
+    let tenant_column: bool = db::query!(
+        conn,
+        "SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'authority_test_documents'
+              AND column_name = 'tenant_id'
+        )"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(true);
+    assert!(
+        !tenant_column,
+        "standalone resource must not require tenant_id"
+    );
+
+    let mut row = Row::from([
+        ("id", Value::Integer(1)),
+        ("owner_type", Value::Text("user")),
+        ("owner_id_bigint", Value::Integer(42)),
+        ("locked", Value::Boolean(false)),
+    ]);
+    assert!(plan.check(&row).allowed());
+    row.insert("owner_type", Value::Text("contact"));
+    assert!(!plan.check(&row).allowed());
+    // The same standalone resource uses every persisted model and the revision fence.
+    authority.revisions().initialize(boundary, 1).await?;
+    let catalog = PermissionCatalog::<StandaloneDocument>::new(vec![
+        Permission::new(Ability::View, "documents.view")
+            .with_grants()
+            .with_relation("viewer"),
+    ])
+    .unwrap();
+    let rbac = RbacStore::new(authority.clone(), catalog.clone());
+    rbac.provision(boundary).await?;
+    let policy = VersionedPolicy::with_permissions(
+        authority.clone(),
+        1,
+        Ability::View,
+        vec![
+            Rule::allow(Ability::View, DOCUMENT_OWNER.eq_principal()),
+            Rule::deny(
+                Ability::View,
+                TypedField::<StandaloneDocument, bool>::new("locked").eq(true),
+            ),
+        ],
+        catalog.clone(),
+        8,
+    )?;
+    let contact_context = registry.from_verified_direct_actor(contact).unwrap();
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    assert_eq!(
+        policy
+            .query(&contact_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![2]
+    );
+    let restricted = rbac
+        .create_role_for_types(boundary, "contacts_only", &["contact"])
+        .await?;
+    let role = rbac.create_role(boundary, "reader").await?;
+    assert!(rbac.assign_role(boundary, actor, restricted).await.is_err());
+    assert!(rbac.inherit_role(boundary, role, restricted).await.is_err());
+    rbac.inherit_role(boundary, restricted, role).await?;
+    rbac.assign_role(boundary, contact, restricted).await?;
+    rbac.revoke_role(boundary, contact, restricted).await?;
+    assert!(
+        rbac.create_role_for_types(boundary, "invalid_type", &["documents"])
+            .await
+            .is_err()
+    );
+    rbac.grant_role_permission(boundary, role, Ability::View)
+        .await?;
+    rbac.assign_role(boundary, contact, role).await?;
+    let cached = policy.query(&contact_context).await?;
+    assert_eq!(cached.ids_after(None, 100).await?, vec![1, 2, 3, 5, 6]);
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    // Non-login entities may hold roles without becoming actors.
+    let team = registry.resolve(boundary, "team", 42_i64.into()).unwrap();
+    assert!(registry.from_verified_direct_actor(team).is_err());
+    rbac.assign_role(boundary, team, role).await?;
+    rbac.deny_direct_permission(boundary, contact, Ability::View)
+        .await?;
+    assert_eq!(cached.count().await?, 0);
+    assert_eq!(policy.query(&contact_context).await?.count().await?, 0);
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    rbac.revoke_direct_permission(boundary, contact, Ability::View)
+        .await?;
+    rbac.revoke_role(boundary, contact, role).await?;
+    // RBAC and direct permissions stay separate for identical IDs.
+    rbac.grant_direct_permission(boundary, service_actor, Ability::View)
+        .await?;
+    assert_eq!(
+        policy
+            .query(&service_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1, 2, 3, 5, 6]
+    );
+    rbac.revoke_direct_permission(boundary, service_actor, Ability::View)
+        .await?;
+    let rel = RelationshipStore::new(authority.clone());
+    let document = registry
+        .resolve(boundary, "documents", 3_i64.into())
+        .unwrap();
+    rel.grant(
+        boundary,
+        RelationshipSubject::principal(contact),
+        "viewer",
+        document,
+    )
+    .await?;
+    assert_eq!(
+        policy
+            .query(&contact_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![2, 3]
+    );
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    let grants = GrantStore::new(authority.clone(), catalog);
+    let g = grants
+        .issue(
+            boundary,
+            ResourceId::new(3),
+            Ability::View,
+            RelationshipSubject::principal(actor),
+            GrantTerms::allow(),
+        )
+        .await?;
+    let denied = grants
+        .issue(
+            boundary,
+            ResourceId::new(3),
+            Ability::View,
+            RelationshipSubject::principal(contact),
+            GrantTerms::deny(),
+        )
+        .await?;
+    let actor_scope = policy.query(&context).await?;
+    assert_eq!(
+        actor_scope
+            .check_many(&[
+                ResourceId::new(3),
+                ResourceId::new(99),
+                ResourceId::new(1),
+                ResourceId::new(3)
+            ])
+            .await?,
+        vec![(3, true), (99, false), (1, true), (3, true)]
+    );
+    assert!(actor_scope.check_many(&[]).await?.is_empty());
+    let oversized: Vec<_> = (0..1001).map(ResourceId::new).collect();
+    assert!(actor_scope.check_many(&oversized).await.is_err());
+    // An ambient connection override must never affect configured Authority.
+    db::using_connection("not_registered", async {
+        assert!(db::default_connection().is_err());
+        assert_eq!(
+            policy.query(&context).await?.ids_after(None, 100).await?,
+            vec![1, 3]
+        );
+        authority
+            .revisions()
+            .mutate(boundary, async |_| Ok(()))
+            .await?;
+        assert_eq!(actor_scope.count().await?, 0);
+        Ok::<(), laravel::Error>(())
+    })
+    .await?;
+    let actor_scope = policy.query(&context).await?;
+    assert_eq!(actor_scope.ids_after(None, 100).await?, vec![1, 3]);
+    assert_eq!(
+        policy
+            .query(&contact_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![2]
+    );
+    grants.revoke(boundary, g).await?;
+    assert_eq!(actor_scope.count().await?, 0);
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    grants.revoke(boundary, denied).await?;
+    assert_eq!(
+        policy
+            .query(&contact_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![2, 3]
+    );
+    // Removing a resource atomically clears its tuples and active grants.
+    // Failed host deletion rolls back facts and revision together.
+    let live = grants
+        .issue(
+            boundary,
+            ResourceId::new(3),
+            Ability::View,
+            RelationshipSubject::principal(actor),
+            GrantTerms::allow(),
+        )
+        .await?;
+    let before = policy.query(&context).await?;
+    let failed: laravel::Result<()> = authority
+        .revisions()
+        .remove_entity(document, async |_| {
+            Err(laravel::abort_with(409, "Rollback fixture"))
+        })
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(before.ids_after(None, 100).await?, vec![1, 3]);
+    authority
+        .revisions()
+        .remove_entity(document, async |tx| {
+            tx.query("DELETE FROM authority_test_documents WHERE id=3")
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(before.count().await?, 0);
+    conn.query("INSERT INTO authority_test_documents VALUES (3,'user',43,NULL,false)")
+        .statement()
+        .await?;
+    assert_eq!(
+        policy.query(&context).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    assert_eq!(
+        policy
+            .query(&contact_context)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![2]
+    );
+    assert!(grants.revoke(boundary, live).await.is_err());
+    // Cross-boundary admin calls reject even a valid registered entity.
+    assert!(
+        rbac.assign_role(boundary, principal(self::boundary(1_i64), 42_i64), role)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 struct UuidDeal;
 impl Resource for UuidDeal {
     type Ability = Ability;
     type Id = Uuid;
-    type Tenant = Uuid;
-    type Principal = Uuid;
     const TABLE: &'static str = "authority_test_deals";
-    const TENANT_FIELD: &'static str = "tenant_id";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Uuid);
     const FIELDS: &'static [Field] = &[
         Field {
             name: "id",
@@ -105,6 +666,7 @@ impl Resource for UuidDeal {
         },
     ];
 }
+
 const OWNER: TypedField<UuidDeal, Uuid> = TypedField::new("owner_id");
 const AMOUNT: TypedField<UuidDeal, i64> = TypedField::new("amount");
 const LIMIT: TypedField<UuidDeal, i64> = TypedField::new("approval_limit");
@@ -121,7 +683,12 @@ fn uuid_rbac_rules() -> Vec<Rule<UuidDeal>> {
 }
 fn deal_rules() -> Vec<Rule<UuidDeal>> {
     vec![
-        Rule::allow(Ability::View, OWNER.eq_principal().or(STAGE.one_of([2, 3]))),
+        Rule::allow(
+            Ability::View,
+            OWNER
+                .eq_principal_of::<UuidUserModel>()
+                .or(STAGE.one_of([2, 3])),
+        ),
         Rule::deny(Ability::View, LOCKED.eq(true).or(STAGE.eq(9))),
         Rule::require(
             Ability::View,
@@ -135,19 +702,22 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     conn.query("CREATE TABLE authority_test_deals (id UUID PRIMARY KEY, tenant_id UUID, owner_id UUID, amount BIGINT, approval_limit BIGINT, stage BIGINT, locked BOOLEAN)").statement().await?;
     let tenant = Uuid::from_u128(1);
     let other_tenant = Uuid::from_u128(2);
-    let principal = Uuid::from_u128(7);
-    RevisionStore::initialize_tenant(TenantId(tenant), 1).await?;
-    RevisionStore::initialize_tenant(TenantId(other_tenant), 1).await?;
-    let context = Context::from_verified_membership(TenantId(tenant), PrincipalId(principal));
+    let principal_id = Uuid::from_u128(7);
+    initialize(boundary(tenant), 1).await?;
+    initialize(boundary(other_tenant), 1).await?;
+    let context = verified_context(boundary(tenant), principal(boundary(tenant), principal_id));
     let validated = ValidatedPolicy::new(deal_rules()).unwrap();
-    let plan = validated.bind(&context, Ability::View);
-    let policy = VersionedPolicy::<UuidDeal>::new(1, Ability::View, deal_rules(), 4)?;
+    let plan = validated
+        .bind_authorization(&context, Ability::View)
+        .unwrap();
+    let policy =
+        VersionedPolicy::<UuidDeal>::new(uuid_authority(), 1, Ability::View, deal_rules(), 4)?;
     let mut expected = Vec::new();
     let mut all = Vec::new();
     // 3 tenant cases × 3 owner cases × 3 amounts × 3 stages × 3 lock states.
     let mut idx = 0_u128;
     for t in [Some(tenant), Some(other_tenant), None] {
-        for owner in [Some(principal), Some(Uuid::from_u128(99)), None] {
+        for owner in [Some(principal_id), Some(Uuid::from_u128(99)), None] {
             for amount in [Some(-1_i64), Some(15_i64), None] {
                 for stage in [Some(1_i64), Some(2_i64), Some(9_i64)] {
                     for locked in [Some(false), Some(true), None] {
@@ -202,7 +772,10 @@ async fn uuid_equivalence() -> laravel::Result<()> {
             .await?,
         expected[2..]
     );
-    RevisionStore::mutate(TenantId(tenant), async |_| Ok(())).await?;
+    uuid_authority()
+        .revisions()
+        .mutate(boundary(tenant), async |_| Ok(()))
+        .await?;
     assert_eq!(scope.count().await?, 0);
     assert_eq!(
         policy.query(&context).await?.ids_after(None, 1000).await?,
@@ -210,8 +783,8 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     );
     // The integer tenant 1 and UUID tenant ...0001 never share a revision key.
     let bigint_revision: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("policy_version")
         .await?;
     assert_eq!(bigint_revision, Some(2));
@@ -220,23 +793,25 @@ async fn uuid_equivalence() -> laravel::Result<()> {
 async fn grant_equivalence() -> laravel::Result<()> {
     use laravel::time::Timestamp;
     let conn = db::default_connection()?;
-    let tenant = TenantId(1_i64);
-    let other = TenantId(2_i64);
-    let actor = PrincipalId(971_i64);
-    let ctx = Context::from_verified_membership(tenant, actor);
+    let tenant = boundary(1_i64);
+    let other = boundary(2_i64);
+    let actor = principal(tenant, 971_i64);
+    let ctx = verified_context(tenant, actor);
     let cat = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view")
             .with_grants()
             .with_relation("viewer"),
     ])
     .unwrap();
-    let store = GrantStore::new(cat.clone());
-    let rbac = RbacStore::new(cat.clone());
+    let store = GrantStore::new(bigint_authority(), cat.clone());
+    let rbac = RbacStore::new(bigint_authority(), cat.clone());
     rbac.provision(tenant).await?;
-    let policy = VersionedPolicy::with_permissions(2, Ability::View, rules(), cat, 8)?;
+    let policy =
+        VersionedPolicy::with_permissions(bigint_authority(), 2, Ability::View, rules(), cat, 8)?;
     let user = RelationshipSubject::principal(actor);
     let file = ResourceId::<File>::new;
     let disabled = GrantStore::new(
+        bigint_authority(),
         PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap(),
     );
     assert!(
@@ -279,9 +854,9 @@ async fn grant_equivalence() -> laravel::Result<()> {
     assert_eq!(policy.query(&ctx).await?.count().await?, 0);
 
     // Direct and inherited userset membership grants, including deny.
-    let rel = RelationshipStore::<File>::new();
-    let team = ObjectRef::new(tenant, "grant_team", 1_i64);
-    let group = ObjectRef::new(tenant, "grant_group", Uuid::from_u128(77));
+    let rel = RelationshipStore::new(bigint_authority());
+    let team = entity(tenant, "grant_team", 1_i64);
+    let group = entity(tenant, "grant_group", Uuid::from_u128(77));
     let members = RelationshipSubject::userset(team, "member");
     let group_members = RelationshipSubject::userset(group, "member");
     rel.grant(tenant, user, "member", team).await?;
@@ -325,8 +900,7 @@ async fn grant_equivalence() -> laravel::Result<()> {
     );
     store.revoke(tenant, group_allow).await?;
     store.revoke(tenant, team_allow).await?;
-    let foreign =
-        RelationshipSubject::userset(ObjectRef::new(other, "grant_team", 1_i64), "member");
+    let foreign = RelationshipSubject::userset(entity(other, "grant_team", 1_i64), "member");
     assert!(
         store
             .issue(tenant, file(9), Ability::View, foreign, GrantTerms::allow())
@@ -341,10 +915,10 @@ async fn grant_equivalence() -> laravel::Result<()> {
     rbac.assign_role(tenant, actor, reader).await?;
     rbac.grant_direct_permission(tenant, actor, Ability::View)
         .await?;
-    rel.grant(tenant, user, "viewer", ObjectRef::resource(tenant, file(9)))
+    rel.grant(tenant, user, "viewer", resource(tenant, file(9)))
         .await?;
-    let owner = PrincipalId(8_i64);
-    let owner_ctx = Context::from_verified_membership(tenant, owner);
+    let owner = principal(tenant, 8_i64);
+    let owner_ctx = verified_context(tenant, owner);
     let owner_deny = store
         .issue(
             tenant,
@@ -367,7 +941,7 @@ async fn grant_equivalence() -> laravel::Result<()> {
     rbac.revoke_direct_permission(tenant, actor, Ability::View)
         .await?;
     rbac.revoke_role(tenant, actor, reader).await?;
-    rel.revoke(tenant, user, "viewer", ObjectRef::resource(tenant, file(9)))
+    rel.revoke(tenant, user, "viewer", resource(tenant, file(9)))
         .await?;
     assert_eq!(policy.query(&ctx).await?.count().await?, 0);
     // Global direct Deny overrides an object-specific Allow.
@@ -449,16 +1023,25 @@ async fn grant_equivalence() -> laravel::Result<()> {
     assert_eq!(timed.ids_after(None, 100).await?, vec![1]);
     store.revoke(tenant, permanent).await?;
     // UUID target + required constraints.
-    let ut = TenantId(Uuid::from_u128(1));
-    let up = PrincipalId(Uuid::from_u128(971));
-    let uc = Context::from_verified_membership(ut, up);
+    let ut = boundary(Uuid::from_u128(1));
+    let up = principal(ut, Uuid::from_u128(971));
+    let uc = verified_context(ut, up);
     let cat = PermissionCatalog::<UuidDeal>::new(vec![
         Permission::new(Ability::View, "deals.view").with_grants(),
     ])
     .unwrap();
-    RbacStore::new(cat.clone()).provision(ut).await?;
-    let u_store = GrantStore::new(cat.clone());
-    let u_policy = VersionedPolicy::with_permissions(1, Ability::View, uuid_rbac_rules(), cat, 8)?;
+    RbacStore::new(uuid_authority(), cat.clone())
+        .provision(ut)
+        .await?;
+    let u_store = GrantStore::new(uuid_authority(), cat.clone());
+    let u_policy = VersionedPolicy::with_permissions(
+        uuid_authority(),
+        1,
+        Ability::View,
+        uuid_rbac_rules(),
+        cat,
+        8,
+    )?;
     for id in [1, 10] {
         u_store
             .issue(
@@ -479,24 +1062,31 @@ async fn grant_equivalence() -> laravel::Result<()> {
 
 async fn rebac_equivalence() -> laravel::Result<()> {
     let conn = db::default_connection()?;
-    let tenant = TenantId(1_i64);
-    let other = TenantId(2_i64);
-    let actor = PrincipalId(901_i64);
-    let ctx = Context::from_verified_membership(tenant, actor);
+    let tenant = boundary(1_i64);
+    let other = boundary(2_i64);
+    let actor = principal(tenant, 901_i64);
+    let ctx = verified_context(tenant, actor);
     let catalog = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view").with_relation("viewer"),
     ])
     .unwrap();
-    let rbac = RbacStore::new(catalog.clone());
+    let rbac = RbacStore::new(bigint_authority(), catalog.clone());
     rbac.provision(tenant).await?;
-    let policy = VersionedPolicy::with_permissions(2, Ability::View, rules(), catalog, 8)?;
-    let store = RelationshipStore::<File>::new();
+    let policy = VersionedPolicy::with_permissions(
+        bigint_authority(),
+        2,
+        Ability::View,
+        rules(),
+        catalog,
+        8,
+    )?;
+    let store = RelationshipStore::new(bigint_authority());
     let user = RelationshipSubject::principal(actor);
-    let file = |id| ObjectRef::resource(tenant, ResourceId::<File>::new(id));
-    let team = ObjectRef::new(tenant, "team", 1_i64);
-    let workspace = ObjectRef::new(tenant, "workspace", Uuid::from_u128(22));
-    let folder = ObjectRef::new(tenant, "folder", 3_i64);
-    let alternate = ObjectRef::new(tenant, "folder", 4_i64);
+    let file = |id| resource(tenant, ResourceId::<File>::new(id));
+    let team = entity(tenant, "team", 1_i64);
+    let workspace = entity(tenant, "workspace", Uuid::from_u128(22));
+    let folder = entity(tenant, "folder", 3_i64);
+    let alternate = entity(tenant, "folder", 4_i64);
     let member = RelationshipSubject::userset(team, "member");
     let editor = RelationshipSubject::userset(workspace, "editor");
     let viewer = RelationshipSubject::userset(folder, "viewer");
@@ -532,7 +1122,7 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     rbac.revoke_direct_permission(tenant, actor, Ability::View)
         .await?;
     // Cross-tenant object and userset references rejected.
-    let foreign = ObjectRef::new(other, "team", 1_i64);
+    let foreign = entity(other, "team", 1_i64);
     assert!(store.grant(tenant, user, "member", foreign).await.is_err());
     assert!(
         store
@@ -546,17 +1136,30 @@ async fn rebac_equivalence() -> laravel::Result<()> {
             .is_err()
     );
     // Same object namespace and IDs in another tenant do not convey access.
-    store.grant(other, user, "member", foreign).await?;
-    let other_ctx = Context::from_verified_membership(other, actor);
+    store
+        .grant(
+            other,
+            RelationshipSubject::principal(principal(other, 901_i64)),
+            "member",
+            foreign,
+        )
+        .await?;
+    let other_ctx = verified_context(other, principal(other, 901_i64));
     let other_catalog = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view").with_relation("viewer"),
     ])
     .unwrap();
-    let other_policy =
-        VersionedPolicy::with_permissions(1, Ability::View, rules(), other_catalog, 8)?;
+    let other_policy = VersionedPolicy::with_permissions(
+        bigint_authority(),
+        1,
+        Ability::View,
+        rules(),
+        other_catalog,
+        8,
+    )?;
     assert_eq!(other_policy.query(&other_ctx).await?.count().await?, 0);
     // An actual same-named userset in tenant 2 must not authorize tenant 1.
-    let foreign_file = ObjectRef::resource(other, ResourceId::<File>::new(10));
+    let foreign_file = resource(other, ResourceId::<File>::new(10));
     let tenant_one_scope = policy.query(&ctx).await?;
     store
         .grant(
@@ -581,8 +1184,8 @@ async fn rebac_equivalence() -> laravel::Result<()> {
         .grant(tenant, alternate_viewer, "viewer", file(9))
         .await?;
     let before_cycle: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert!(
@@ -598,8 +1201,8 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     );
     assert!(store.grant(tenant, member, "member", team).await.is_err());
     let after_cycle: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(before_cycle, after_cycle);
@@ -622,9 +1225,9 @@ async fn rebac_equivalence() -> laravel::Result<()> {
         store
             .grant(
                 tenant,
-                RelationshipSubject::userset(ObjectRef::new(tenant, "depth_node", n), "member"),
+                RelationshipSubject::userset(entity(tenant, "depth_node", n), "member"),
                 "member",
-                ObjectRef::new(tenant, "depth_node", n + 1),
+                entity(tenant, "depth_node", n + 1),
             )
             .await?;
     }
@@ -632,18 +1235,15 @@ async fn rebac_equivalence() -> laravel::Result<()> {
         store
             .grant(
                 tenant,
-                RelationshipSubject::userset(
-                    ObjectRef::new(tenant, "depth_node", 16_i64),
-                    "member"
-                ),
+                RelationshipSubject::userset(entity(tenant, "depth_node", 16_i64), "member"),
                 "member",
-                ObjectRef::new(tenant, "depth_node", 17_i64)
+                entity(tenant, "depth_node", 17_i64)
             )
             .await
             .is_err()
     );
-    let a = ObjectRef::new(tenant, "race_node", 1_i64);
-    let b = ObjectRef::new(tenant, "race_node", 2_i64);
+    let a = entity(tenant, "race_node", 1_i64);
+    let b = entity(tenant, "race_node", 2_i64);
     let (ab, ba) = tokio::join!(
         store.grant(
             tenant,
@@ -660,17 +1260,26 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     );
     assert_ne!(ab.is_ok(), ba.is_ok());
     // UUID target correlation and mandatory constraints.
-    let ut = TenantId(Uuid::from_u128(1));
-    let up = PrincipalId(Uuid::from_u128(900));
-    let uc = Context::from_verified_membership(ut, up);
+    let ut = boundary(Uuid::from_u128(1));
+    let up = principal(ut, Uuid::from_u128(900));
+    let uc = verified_context(ut, up);
     let cat = PermissionCatalog::<UuidDeal>::new(vec![
         Permission::new(Ability::View, "deals.view").with_relation("viewer"),
     ])
     .unwrap();
-    RbacStore::new(cat.clone()).provision(ut).await?;
-    let u_policy = VersionedPolicy::with_permissions(1, Ability::View, uuid_rbac_rules(), cat, 8)?;
-    let u_store = RelationshipStore::<UuidDeal>::new();
-    let group = ObjectRef::new(ut, "group", 9_i64);
+    RbacStore::new(uuid_authority(), cat.clone())
+        .provision(ut)
+        .await?;
+    let u_policy = VersionedPolicy::with_permissions(
+        uuid_authority(),
+        1,
+        Ability::View,
+        uuid_rbac_rules(),
+        cat,
+        8,
+    )?;
+    let u_store = RelationshipStore::new(uuid_authority());
+    let group = entity(ut, "group", 9_i64);
     let u_user = RelationshipSubject::principal(up);
     let u_group = RelationshipSubject::userset(group, "member");
     // Fixture id 10: owner present, positive amount, stage 1, unlocked.
@@ -683,7 +1292,7 @@ async fn rebac_equivalence() -> laravel::Result<()> {
                 ut,
                 u_group,
                 "viewer",
-                ObjectRef::resource(ut, ResourceId::<UuidDeal>::new(id)),
+                resource(ut, ResourceId::<UuidDeal>::new(id)),
             )
             .await?;
     }
@@ -708,71 +1317,77 @@ async fn rbac_equivalence() -> laravel::Result<()> {
 
     let catalog = PermissionCatalog::new(vec![Permission::new(Ability::View, "files.view")])
         .map_err(|error| laravel::abort_with(500, format!("Invalid test catalog: {error}")))?;
-    let store = RbacStore::<File>::new(catalog.clone());
-    store.provision(TenantId(1_i64)).await?;
-    store.provision(TenantId(2_i64)).await?;
+    let store = RbacStore::<File>::new(bigint_authority(), catalog.clone());
+    store.provision(boundary(1_i64)).await?;
+    store.provision(boundary(2_i64)).await?;
 
     let before_invalid_role: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert!(
         store
-            .create_role(TenantId(1_i64), "Admin;DROP")
+            .create_role(boundary(1_i64), "Admin;DROP")
             .await
             .is_err()
     );
     let after_invalid_role: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(before_invalid_role, after_invalid_role);
 
-    let reader = store.create_role(TenantId(1_i64), "reader").await?;
-    let editor = store.create_role(TenantId(1_i64), "editor").await?;
-    let manager = store.create_role(TenantId(1_i64), "manager").await?;
-    assert!(store.find_role(TenantId(2_i64), "reader").await?.is_none());
-    let found_reader = store.find_role(TenantId(1_i64), "reader").await?.unwrap();
+    let reader = store.create_role(boundary(1_i64), "reader").await?;
+    let editor = store.create_role(boundary(1_i64), "editor").await?;
+    let manager = store.create_role(boundary(1_i64), "manager").await?;
+    assert!(store.find_role(boundary(2_i64), "reader").await?.is_none());
+    let found_reader = store.find_role(boundary(1_i64), "reader").await?.unwrap();
     assert_eq!(found_reader.id, reader);
     assert_eq!(found_reader.key, "reader");
     assert!(RoleId::from_raw(-1).is_none());
     store
-        .grant_role_permission(TenantId(1_i64), reader, Ability::View)
+        .grant_role_permission(boundary(1_i64), reader, Ability::View)
         .await?;
-    store.inherit_role(TenantId(1_i64), editor, reader).await?;
-    store.inherit_role(TenantId(1_i64), manager, editor).await?;
+    store.inherit_role(boundary(1_i64), editor, reader).await?;
+    store.inherit_role(boundary(1_i64), manager, editor).await?;
 
     // Inheritance is transitive. A reverse edge would close a cycle and must
     // fail without incrementing the tenant revision.
     let before_cycle: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert!(
         store
-            .inherit_role(TenantId(1_i64), reader, manager)
+            .inherit_role(boundary(1_i64), reader, manager)
             .await
             .is_err()
     );
     let after_cycle: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(before_cycle, after_cycle);
 
     store
-        .assign_role(TenantId(1_i64), PrincipalId(9_i64), manager)
+        .assign_role(boundary(1_i64), principal(boundary(1_i64), 9_i64), manager)
         .await?;
 
     // RBAC is an additional allow path in the same SQL predicate. Static
     // ABAC deny rules still win, and a direct deny overrides inherited grants.
-    let policy =
-        VersionedPolicy::<File>::with_permissions(2, Ability::View, rules(), catalog.clone(), 8)?;
-    let context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(9_i64));
+    let policy = VersionedPolicy::<File>::with_permissions(
+        bigint_authority(),
+        2,
+        Ability::View,
+        rules(),
+        catalog.clone(),
+        8,
+    )?;
+    let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 9_i64));
     let scope = policy.query(&context).await?;
     assert!(scope.contains(ResourceId::new(9)).await?);
     assert!(!scope.contains(ResourceId::new(3)).await?);
@@ -780,7 +1395,11 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     let stale = policy.query(&context).await?;
 
     store
-        .deny_direct_permission(TenantId(1_i64), PrincipalId(9_i64), Ability::View)
+        .deny_direct_permission(
+            boundary(1_i64),
+            principal(boundary(1_i64), 9_i64),
+            Ability::View,
+        )
         .await?;
     assert_eq!(policy.query(&context).await?.count().await?, 0);
     assert_eq!(
@@ -790,7 +1409,11 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     );
 
     store
-        .revoke_direct_permission(TenantId(1_i64), PrincipalId(9_i64), Ability::View)
+        .revoke_direct_permission(
+            boundary(1_i64),
+            principal(boundary(1_i64), 9_i64),
+            Ability::View,
+        )
         .await?;
     assert!(
         policy
@@ -803,11 +1426,11 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     // invalidates old scopes; adding it back restores the effective grant.
     let inherited_stale = policy.query(&context).await?;
     store
-        .revoke_inherited_role(TenantId(1_i64), manager, editor)
+        .revoke_inherited_role(boundary(1_i64), manager, editor)
         .await?;
     assert_eq!(inherited_stale.count().await?, 0);
     assert_eq!(policy.query(&context).await?.count().await?, 0);
-    store.inherit_role(TenantId(1_i64), manager, editor).await?;
+    store.inherit_role(boundary(1_i64), manager, editor).await?;
     assert!(
         policy
             .query(&context)
@@ -817,16 +1440,16 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     );
 
     store
-        .revoke_role_permission(TenantId(1_i64), reader, Ability::View)
+        .revoke_role_permission(boundary(1_i64), reader, Ability::View)
         .await?;
     assert_eq!(policy.query(&context).await?.count().await?, 0);
     // Deleting an intermediate role must remove paths that do not directly
     // reference that role in the closure table, then rebuild the closure.
-    store.delete_role(TenantId(1_i64), editor).await?;
-    assert!(store.find_role(TenantId(1_i64), "editor").await?.is_none());
+    store.delete_role(boundary(1_i64), editor).await?;
+    assert!(store.find_role(boundary(1_i64), "editor").await?.is_none());
     let stale_path_count = conn
         .table("authority_role_closure")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .filter(db::col("ancestor_role_id").eq(manager.get()))
         .filter(db::col("descendant_role_id").eq(reader.get()))
         .count()
@@ -834,10 +1457,10 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     assert_eq!(stale_path_count, 0);
 
     // Deleting an assigned role cascades its principal assignment.
-    store.delete_role(TenantId(1_i64), manager).await?;
+    store.delete_role(boundary(1_i64), manager).await?;
     let cascaded_assignments = conn
         .table("authority_principal_roles")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .filter(db::col("principal_key").eq("i64:9"))
         .filter(db::col("role_id").eq(manager.get()))
         .count()
@@ -846,16 +1469,16 @@ async fn rbac_equivalence() -> laravel::Result<()> {
 
     // Concurrent opposite edges must serialize on the tenant revision row:
     // one succeeds, the other observes the committed path and rejects a cycle.
-    let race_left = store.create_role(TenantId(1_i64), "race_left").await?;
-    let race_right = store.create_role(TenantId(1_i64), "race_right").await?;
+    let race_left = store.create_role(boundary(1_i64), "race_left").await?;
+    let race_right = store.create_role(boundary(1_i64), "race_right").await?;
     let revision_before_race: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     let (left_to_right, right_to_left) = tokio::join!(
-        store.inherit_role(TenantId(1_i64), race_left, race_right),
-        store.inherit_role(TenantId(1_i64), race_right, race_left),
+        store.inherit_role(boundary(1_i64), race_left, race_right),
+        store.inherit_role(boundary(1_i64), race_right, race_left),
     );
     assert_ne!(
         left_to_right.is_ok(),
@@ -864,7 +1487,7 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     );
     let race_edges = conn
         .table("authority_role_inheritance")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .filter(
             (db::col("role_id").eq(race_left.get())
                 & db::col("inherited_role_id").eq(race_right.get()))
@@ -875,8 +1498,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         .await?;
     assert_eq!(race_edges, 1);
     let revision_after_race: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(
@@ -887,23 +1510,29 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     // A diamond is valid: both paths contribute to the closure. Removing
     // one path preserves access through the other; removing the last path
     // revokes it and rebuilds the closure without stale reachability.
-    let base = store.create_role(TenantId(1_i64), "diamond_base").await?;
-    let left = store.create_role(TenantId(1_i64), "diamond_left").await?;
-    let right = store.create_role(TenantId(1_i64), "diamond_right").await?;
-    let root = store.create_role(TenantId(1_i64), "diamond_root").await?;
+    let base = store.create_role(boundary(1_i64), "diamond_base").await?;
+    let left = store.create_role(boundary(1_i64), "diamond_left").await?;
+    let right = store.create_role(boundary(1_i64), "diamond_right").await?;
+    let root = store.create_role(boundary(1_i64), "diamond_root").await?;
     store
-        .grant_role_permission(TenantId(1_i64), base, Ability::View)
+        .grant_role_permission(boundary(1_i64), base, Ability::View)
         .await?;
-    store.inherit_role(TenantId(1_i64), root, left).await?;
-    store.inherit_role(TenantId(1_i64), root, right).await?;
-    store.inherit_role(TenantId(1_i64), left, base).await?;
-    store.inherit_role(TenantId(1_i64), right, base).await?;
+    store.inherit_role(boundary(1_i64), root, left).await?;
+    store.inherit_role(boundary(1_i64), root, right).await?;
+    store.inherit_role(boundary(1_i64), left, base).await?;
+    store.inherit_role(boundary(1_i64), right, base).await?;
     store
-        .assign_role(TenantId(1_i64), PrincipalId(12_i64), root)
+        .assign_role(boundary(1_i64), principal(boundary(1_i64), 12_i64), root)
         .await?;
-    let diamond_context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(12_i64));
-    let diamond_policy =
-        VersionedPolicy::<File>::with_permissions(2, Ability::View, rules(), catalog.clone(), 8)?;
+    let diamond_context = verified_context(boundary(1_i64), principal(boundary(1_i64), 12_i64));
+    let diamond_policy = VersionedPolicy::<File>::with_permissions(
+        bigint_authority(),
+        2,
+        Ability::View,
+        rules(),
+        catalog.clone(),
+        8,
+    )?;
     assert!(
         diamond_policy
             .query(&diamond_context)
@@ -912,7 +1541,7 @@ async fn rbac_equivalence() -> laravel::Result<()> {
             .await?
     );
     store
-        .revoke_inherited_role(TenantId(1_i64), left, base)
+        .revoke_inherited_role(boundary(1_i64), left, base)
         .await?;
     assert!(
         diamond_policy
@@ -924,14 +1553,14 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     );
     let diamond_depth: Option<i16> = conn
         .table("authority_role_closure")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .filter(db::col("ancestor_role_id").eq(root.get()))
         .filter(db::col("descendant_role_id").eq(base.get()))
         .value("max_depth")
         .await?;
     assert_eq!(diamond_depth, Some(2));
     store
-        .revoke_inherited_role(TenantId(1_i64), right, base)
+        .revoke_inherited_role(boundary(1_i64), right, base)
         .await?;
     assert_eq!(
         diamond_policy
@@ -947,35 +1576,35 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     for index in 0..18 {
         depth_roles.push(
             store
-                .create_role(TenantId(1_i64), &format!("depth_{index}"))
+                .create_role(boundary(1_i64), &format!("depth_{index}"))
                 .await?,
         );
     }
     for index in 0..16 {
         store
-            .inherit_role(TenantId(1_i64), depth_roles[index], depth_roles[index + 1])
+            .inherit_role(boundary(1_i64), depth_roles[index], depth_roles[index + 1])
             .await?;
     }
     let depth_before_rejection: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert!(
         store
-            .inherit_role(TenantId(1_i64), depth_roles[16], depth_roles[17],)
+            .inherit_role(boundary(1_i64), depth_roles[16], depth_roles[17],)
             .await
             .is_err()
     );
     let depth_after_rejection: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(depth_before_rejection, depth_after_rejection);
     let deepest_path: Option<i16> = conn
         .table("authority_role_closure")
-        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("boundary_key").eq(boundary(1_i64).key()))
         .filter(db::col("ancestor_role_id").eq(depth_roles[0].get()))
         .filter(db::col("descendant_role_id").eq(depth_roles[16].get()))
         .value("max_depth")
@@ -985,14 +1614,22 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     // Direct grants work without a role assignment; changing Allow to Deny
     // updates the same row atomically and invalidates previous query scopes.
     store
-        .grant_direct_permission(TenantId(1_i64), PrincipalId(10_i64), Ability::View)
+        .grant_direct_permission(
+            boundary(1_i64),
+            principal(boundary(1_i64), 10_i64),
+            Ability::View,
+        )
         .await?;
-    let direct_context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(10_i64));
+    let direct_context = verified_context(boundary(1_i64), principal(boundary(1_i64), 10_i64));
     let direct_policy = policy.query(&direct_context).await?;
     assert!(direct_policy.contains(ResourceId::new(9)).await?);
     assert!(direct_policy.contains(ResourceId::new(11)).await?);
     store
-        .deny_direct_permission(TenantId(1_i64), PrincipalId(10_i64), Ability::View)
+        .deny_direct_permission(
+            boundary(1_i64),
+            principal(boundary(1_i64), 10_i64),
+            Ability::View,
+        )
         .await?;
     assert_eq!(direct_policy.count().await?, 0);
     assert_eq!(policy.query(&direct_context).await?.count().await?, 0);
@@ -1001,37 +1638,37 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     // A tenant-1 role cannot be assigned inside tenant 2. The failed
     // operation must roll back its revision increment as well.
     let before_failed_assignment: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:2"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(2_i64).key()))
         .value("revision")
         .await?;
     assert!(
         store
-            .assign_role(TenantId(2_i64), PrincipalId(9_i64), reader)
+            .assign_role(boundary(2_i64), principal(boundary(2_i64), 9_i64), reader)
             .await
             .is_err()
     );
     let after_failed_assignment: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:2"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(2_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(before_failed_assignment, after_failed_assignment);
-    let tenant_two_reader = store.create_role(TenantId(2_i64), "reader").await?;
+    let tenant_two_reader = store.create_role(boundary(2_i64), "reader").await?;
     let before_cross_tenant_inheritance: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:2"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(2_i64).key()))
         .value("revision")
         .await?;
     assert!(
         store
-            .inherit_role(TenantId(2_i64), tenant_two_reader, reader)
+            .inherit_role(boundary(2_i64), tenant_two_reader, reader)
             .await
             .is_err()
     );
     let after_cross_tenant_inheritance: Option<i64> = conn
-        .table("authority_tenant_revisions")
-        .filter(db::col("tenant_key").eq("i64:2"))
+        .table("authority_boundaries")
+        .filter(db::col("boundary_key").eq(boundary(2_i64).key()))
         .value("revision")
         .await?;
     assert_eq!(
@@ -1039,20 +1676,34 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         after_cross_tenant_inheritance
     );
     store
-        .grant_role_permission(TenantId(2_i64), tenant_two_reader, Ability::View)
+        .grant_role_permission(boundary(2_i64), tenant_two_reader, Ability::View)
         .await?;
     store
-        .assign_role(TenantId(2_i64), PrincipalId(9_i64), tenant_two_reader)
+        .assign_role(
+            boundary(2_i64),
+            principal(boundary(2_i64), 9_i64),
+            tenant_two_reader,
+        )
         .await?;
-    let tenant_two_policy =
-        VersionedPolicy::<File>::with_permissions(1, Ability::View, rules(), catalog, 8)?;
-    let tenant_two_context = Context::from_verified_membership(TenantId(2_i64), PrincipalId(9_i64));
+    let tenant_two_policy = VersionedPolicy::<File>::with_permissions(
+        bigint_authority(),
+        1,
+        Ability::View,
+        rules(),
+        catalog,
+        8,
+    )?;
+    let tenant_two_context = verified_context(boundary(2_i64), principal(boundary(2_i64), 9_i64));
     let tenant_two_scope = tenant_two_policy.query(&tenant_two_context).await?;
     assert!(tenant_two_scope.contains(ResourceId::new(10)).await?);
     assert!(!tenant_two_scope.contains(ResourceId::new(9)).await?);
     assert!(!tenant_two_scope.contains(ResourceId::new(1)).await?);
     store
-        .revoke_role(TenantId(2_i64), PrincipalId(9_i64), tenant_two_reader)
+        .revoke_role(
+            boundary(2_i64),
+            principal(boundary(2_i64), 9_i64),
+            tenant_two_reader,
+        )
         .await?;
     assert_eq!(tenant_two_scope.count().await?, 0);
     assert_eq!(
@@ -1068,36 +1719,39 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     let uuid_catalog =
         PermissionCatalog::<UuidDeal>::new(vec![Permission::new(Ability::View, "deals.view")])
             .unwrap();
-    let uuid_store = RbacStore::<UuidDeal>::new(uuid_catalog.clone());
+    let uuid_store = RbacStore::<UuidDeal>::new(uuid_authority(), uuid_catalog.clone());
     let uuid_tenant = Uuid::from_u128(1);
     let uuid_principal = Uuid::from_u128(123456);
-    uuid_store.provision(TenantId(uuid_tenant)).await?;
+    uuid_store.provision(boundary(uuid_tenant)).await?;
     let uuid_role = uuid_store
-        .create_role(TenantId(uuid_tenant), "reviewer")
+        .create_role(boundary(uuid_tenant), "reviewer")
         .await?;
     uuid_store
-        .grant_role_permission(TenantId(uuid_tenant), uuid_role, Ability::View)
+        .grant_role_permission(boundary(uuid_tenant), uuid_role, Ability::View)
         .await?;
     uuid_store
         .assign_role(
-            TenantId(uuid_tenant),
-            PrincipalId(uuid_principal),
+            boundary(uuid_tenant),
+            principal(boundary(uuid_tenant), uuid_principal),
             uuid_role,
         )
         .await?;
     let uuid_policy = VersionedPolicy::<UuidDeal>::with_permissions(
+        uuid_authority(),
         1,
         Ability::View,
         uuid_rbac_rules(),
         uuid_catalog,
         8,
     )?;
-    let uuid_context =
-        Context::from_verified_membership(TenantId(uuid_tenant), PrincipalId(uuid_principal));
+    let uuid_context = verified_context(
+        boundary(uuid_tenant),
+        principal(boundary(uuid_tenant), uuid_principal),
+    );
     let uuid_scope = uuid_policy.query(&uuid_context).await?;
     assert!(uuid_scope.count().await? > 0);
     uuid_store
-        .revoke_role_permission(TenantId(uuid_tenant), uuid_role, Ability::View)
+        .revoke_role_permission(boundary(uuid_tenant), uuid_role, Ability::View)
         .await?;
     assert_eq!(
         uuid_scope.count().await?,
@@ -1113,11 +1767,13 @@ struct FilePolicy;
 impl FilePolicy {
     async fn view(user: &Member, file: &File) -> laravel::Result<Access> {
         // Fixture member comes from trusted application-owned membership, not input.
-        let Ok(principal) = i64::try_from(user.id) else {
+        let Ok(principal_id) = i64::try_from(user.id) else {
             return Ok(Access::deny_as_not_found());
         };
-        let context =
-            Context::from_verified_membership(TenantId(user.tenant_id), PrincipalId(principal));
+        let context = verified_context(
+            boundary(user.tenant_id),
+            principal(boundary(user.tenant_id), principal_id),
+        );
         let policy = laravel::resolve::<VersionedPolicy<File>>().await?;
         Ok(
             if policy
@@ -1140,7 +1796,7 @@ async fn provider_boots() -> laravel::Result<()> {
         .replace_env(Env::default())
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
-            providers.add(AuthorityServiceProvider);
+            providers.add(AuthorityServiceProvider::new(bigint_authority()));
         })
         .create();
     app.boot().await?;
@@ -1153,12 +1809,12 @@ async fn provider_boots() -> laravel::Result<()> {
 async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
     let url =
         std::env::var("AUTHORITY_TEST_DATABASE_URL").expect("disposable PostgreSQL URL required");
-    let policy = VersionedPolicy::<File>::new(1, Ability::View, rules(), 2)?;
+    let policy = VersionedPolicy::<File>::new(bigint_authority(), 1, Ability::View, rules(), 2)?;
     let app = Application::configure()
         .replace_env(Env::default())
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
-            providers.add(AuthorityServiceProvider);
+            providers.add(AuthorityServiceProvider::new(bigint_authority()));
         })
         .with_services(move |app| {
             app.instance(policy);
@@ -1172,29 +1828,17 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         })
         .create();
     app.boot().await?;
-    // Construct an actual v1 table and migration ledger using the first
-    // registered migration only; seed prior state, then run all migrations.
-    app.scope(async || -> laravel::Result<()> {
-        let conn=db::default_connection()?;
-        conn.query("CREATE TABLE migrations (id BIGSERIAL PRIMARY KEY, migration VARCHAR(255) NOT NULL, batch INTEGER NOT NULL)").statement().await?;
-        conn.query("CREATE TABLE authority_tenant_revisions (tenant_id BIGINT PRIMARY KEY, policy_version BIGINT NOT NULL CHECK (policy_version > 0), revision BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0))").statement().await?;
-        conn.query("INSERT INTO migrations (migration,batch) VALUES ('2026_12_03_000001_create_authority_tenant_revisions',1)").statement().await?;
-        conn.query("INSERT INTO authority_tenant_revisions VALUES (-42,3,17)").statement().await?;
-        Ok(())
-    }).await?;
     app.command("migrate --force").await.assert_successful();
     app.scope(async || {
         let conn = db::default_connection()?;
-        let old_rev:Option<i64>=conn.table("authority_tenant_revisions").filter(db::col("tenant_key").eq("i64:-42")).value("revision").await?;
-        assert_eq!(old_rev,Some(17));
         // Never drop or reuse an existing fixture table; the runner starts a fresh DB.
         conn.query("CREATE TABLE authority_test_files (id BIGINT PRIMARY KEY, tenant_id BIGINT, owner_id BIGINT, locked BOOLEAN)").statement().await?;
         conn.query("INSERT INTO authority_test_files VALUES (1,1,7,false),(2,2,7,false),(3,1,7,true),(4,1,8,false),(5,1,7,NULL),(6,NULL,7,false),(7,1,NULL,false)").statement().await?;
-        RevisionStore::initialize_tenant(TenantId(1_i64), 1).await?;
-        RevisionStore::initialize_tenant(TenantId(2_i64), 1).await?;
-        let context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(7_i64));
+        initialize(boundary(1_i64), 1).await?;
+        initialize(boundary(2_i64), 1).await?;
+        let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 7_i64));
         let plan = compile::<File>(&context, Ability::View, &rules()).unwrap();
-        let scoped = query(&plan)?;
+        let scoped = bigint_authority().query(&plan)?;
         let user = Member { id: 7, tenant_id: 1, password: None, remember_token: None };
         assert_eq!(scoped.ids_after(None, 100).await?, vec![1]);
         assert_eq!(scoped.count().await?, 1);
@@ -1218,19 +1862,19 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
             assert_eq!(user.can(FilePolicy::view, &File { id }).await?, expected);
         }
         let no_allow = compile::<File>(&context, Ability::View, &[]).unwrap();
-        assert_eq!(query(&no_allow)?.count().await?, 0);
+        assert_eq!(bigint_authority().query(&no_allow)?.count().await?, 0);
         // Current-state denial is visible to an existing query plan: no final-decision cache.
         conn.query("UPDATE authority_test_files SET locked=true WHERE id=1").statement().await?;
         assert!(!scoped.contains(ResourceId::new(1)).await?);
         assert_eq!(scoped.count().await?, 0);
 
         // Restore ownership access through a revisioned business mutation.
-        RevisionStore::mutate(TenantId(1_i64), async |tx| {
+        bigint_authority().revisions().mutate(boundary(1_i64), async |tx| {
             tx.query("UPDATE authority_test_files SET locked=false WHERE id=1").statement().await?;
             Ok(())
         }).await?;
         let policy = laravel::resolve::<VersionedPolicy<File>>().await?;
-        let other_context = Context::from_verified_membership(TenantId(2_i64), PrincipalId(7_i64));
+        let other_context = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64));
         let other = policy.query(&other_context).await?;
         assert_eq!(other.ids_after(None, 100).await?, vec![2]);
         let old = policy.query(&context).await?;
@@ -1238,7 +1882,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert!(policy.query(&context).await?.contains(ResourceId::new(1)).await?);
 
         // A failed authorization mutation must roll back both revision and data.
-        let failed: laravel::Result<()> = RevisionStore::mutate(TenantId(1_i64), async |tx| {
+        let failed: laravel::Result<()> = bigint_authority().revisions().mutate(boundary(1_i64), async |tx| {
             tx.query("UPDATE authority_test_files SET locked=true WHERE id=1").statement().await?;
             Err(laravel::abort_with(409, "Test rollback"))
         }).await;
@@ -1248,7 +1892,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         // Commit revocation of the previous ownership access. Another resource
         // is not mutated, but even its old scope must fail the revision fence.
         conn.query("INSERT INTO authority_test_files VALUES (8,1,7,false)").statement().await?;
-        RevisionStore::mutate(TenantId(1_i64), async |tx| {
+        bigint_authority().revisions().mutate(boundary(1_i64), async |tx| {
             tx.query("UPDATE authority_test_files SET owner_id=8 WHERE id=1").statement().await?;
             Ok(())
         }).await?;
@@ -1258,24 +1902,25 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         let fresh = policy.query(&context).await?;
         assert!(!fresh.contains(ResourceId::new(1)).await?);
         assert_eq!(fresh.ids_after(None, 100).await?, vec![8]);
-        RevisionStore::publish(TenantId(1_i64), 2).await?;
+        bigint_authority().revisions().publish(boundary(1_i64), 2).await?;
         assert!(policy.query(&context).await.is_err());
         assert_eq!(fresh.count().await?, 0);
-        let next = VersionedPolicy::<File>::new(2, Ability::View, rules(), 2)?;
+        let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         uuid_equivalence().await?;
+        standalone_identity_equivalence().await?;
         // An unprovisioned mapped ability must not silently bypass its Deny
         // path via a matching static owner rule.
         let catalog = PermissionCatalog::<File>::new(vec![
             Permission::new(Ability::View, "files.view"),
         ]).unwrap();
         let mapped = ValidatedPolicy::new(rules()).unwrap()
-            .bind_with_permissions(&context, Ability::View, &catalog);
+            .bind_with_permissions(&context, Ability::View, &catalog).unwrap();
         assert!(mapped.requires_permission_state());
-        assert!(query(&mapped).is_err());
-        let guarded = VersionedPolicy::with_permissions(2, Ability::View, rules(), catalog.clone(), 4)?;
+        assert!(bigint_authority().query(&mapped).is_err());
+        let guarded = VersionedPolicy::with_permissions(bigint_authority(), 2, Ability::View, rules(), catalog.clone(), 4)?;
         assert_eq!(guarded.query(&context).await?.count().await?, 0);
-        RbacStore::new(catalog).provision(TenantId(1_i64)).await?;
+        RbacStore::new(bigint_authority(), catalog).provision(boundary(1_i64)).await?;
         assert_eq!(guarded.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         rbac_equivalence().await?;
         rebac_equivalence().await?;

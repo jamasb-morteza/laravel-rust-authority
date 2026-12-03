@@ -1,5 +1,7 @@
 # ADR 0007: Explicit bounded userset relationships
 
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
+
 Accepted for the initial ReBAC slice. Use a tenant-scoped direct principal
 tuple and explicit userset-to-userset implication edges. A node is a resource
 namespace, native bigint/UUID identifier, and relation. Keep the graph a DAG

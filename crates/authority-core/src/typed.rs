@@ -1,4 +1,6 @@
-use crate::{Compare, Effect, Expr, Kind, Operand, Resource, Rule, Uuid, Value};
+use crate::{
+    Compare, Effect, EntityIdentity, EntityModel, Expr, Kind, Operand, Resource, Rule, Uuid, Value,
+};
 use std::marker::PhantomData;
 
 mod sealed {
@@ -6,6 +8,7 @@ mod sealed {
     impl Sealed for i64 {}
     impl Sealed for bool {}
     impl Sealed for super::Uuid {}
+    impl Sealed for &'static str {}
 }
 pub trait Attribute: sealed::Sealed + Copy {
     const KIND: Kind;
@@ -27,6 +30,12 @@ impl Attribute for Uuid {
     const KIND: Kind = Kind::Uuid;
     fn to_value(self) -> Value {
         Value::Uuid(self)
+    }
+}
+impl Attribute for &'static str {
+    const KIND: Kind = Kind::Text;
+    fn to_value(self) -> Value {
+        Value::Text(self)
     }
 }
 
@@ -114,35 +123,104 @@ impl<R: Resource> TypedField<R, i64> {
         self.compare(Compare::Ge, Operand::Field(v.name))
     }
 }
-impl<R: Resource> TypedField<R, R::Principal>
-where
-    R::Principal: Attribute,
-{
-    pub fn eq_principal(self) -> TypedExpr<R> {
-        self.compare(Compare::Eq, Operand::Principal)
+impl<R: Resource, T: Attribute> TypedField<R, T> {
+    /// Compare a single-type foreign key with a verified principal of M only.
+    pub fn eq_principal_of<M: EntityModel<Id = T>>(self) -> TypedExpr<R> {
+        self.compare(Compare::Eq, Operand::PrincipalOf(M::ALIAS, T::KIND))
     }
-}
-impl<R: Resource> TypedField<R, R::Tenant>
-where
-    R::Tenant: Attribute,
-{
     pub fn eq_tenant(self) -> TypedExpr<R> {
         self.compare(Compare::Eq, Operand::Tenant)
     }
 }
+
+/// A conventional morph pair (type discriminator and one native ID column).
+/// For heterogeneous native ID kinds use TypedIdentityField instead.
+pub struct TypedMorphField<R: Resource, T: Attribute + crate::Identifier> {
+    entity_type_field: &'static str,
+    id_field: &'static str,
+    marker: PhantomData<fn() -> (R, T)>,
+}
+impl<R: Resource, T: Attribute + crate::Identifier> Copy for TypedMorphField<R, T> {}
+impl<R: Resource, T: Attribute + crate::Identifier> Clone for TypedMorphField<R, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<R: Resource, T: Attribute + crate::Identifier> TypedMorphField<R, T> {
+    pub const fn new(entity_type_field: &'static str, id_field: &'static str) -> Self {
+        Self {
+            entity_type_field,
+            id_field,
+            marker: PhantomData,
+        }
+    }
+    pub fn eq_principal(self) -> TypedExpr<R> {
+        TypedExpr::new(Expr::MorphPrincipal {
+            entity_type_field: self.entity_type_field,
+            id_field: self.id_field,
+            id_kind: <T as Attribute>::KIND,
+        })
+    }
+}
+
+/// Typed mapping for a polymorphic identity stored as a discriminator and
+/// nullable native BIGINT/UUID columns. The three columns must be distinct.
+pub struct TypedIdentityField<R: Resource> {
+    entity_type_field: &'static str,
+    bigint_id_field: &'static str,
+    uuid_id_field: &'static str,
+    _resource: PhantomData<fn() -> R>,
+}
+impl<R: Resource> Copy for TypedIdentityField<R> {}
+impl<R: Resource> Clone for TypedIdentityField<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<R: Resource> TypedIdentityField<R> {
+    pub const fn new(
+        entity_type_field: &'static str,
+        bigint_id_field: &'static str,
+        uuid_id_field: &'static str,
+    ) -> Self {
+        Self {
+            entity_type_field,
+            bigint_id_field,
+            uuid_id_field,
+            _resource: PhantomData,
+        }
+    }
+
+    /// Compare the resource owner with the verified effective principal.
+    /// The compiler binds both entity type and native ID representation.
+    pub fn eq_principal(self) -> TypedExpr<R> {
+        TypedExpr::new(Expr::IdentityPrincipal {
+            entity_type_field: self.entity_type_field,
+            bigint_id_field: self.bigint_id_field,
+            uuid_id_field: self.uuid_id_field,
+        })
+    }
+
+    /// Compare against a registry-resolved identity in the same authorization
+    /// boundary. The policy binder rejects identities from another boundary.
+    pub fn eq_identity(self, identity: EntityIdentity) -> TypedExpr<R> {
+        TypedExpr::new(Expr::IdentityEquals {
+            entity_type_field: self.entity_type_field,
+            bigint_id_field: self.bigint_id_field,
+            uuid_id_field: self.uuid_id_field,
+            identity,
+        })
+    }
+}
+
 /// Resource-branded expression, only constructible through typed builders.
 ///
 /// ```
 /// use authority_core::*;
-/// # fn example<R: Resource<Principal=i64>>(ability:R::Ability, ctx:&ResourceContext<R>) -> Result<(),Error> {
-/// let owner=TypedField::<R,i64>::new("owner_id");
+/// # fn example<R: Resource>(ability:R::Ability, ctx:&AuthorizationContext) -> Result<(),Error> {
 /// let locked=TypedField::<R,bool>::new("locked");
-/// let policy=ValidatedPolicy::new(vec![
-///     Rule::allow(ability,owner.eq_principal()),
-///     Rule::deny(ability,locked.eq(true)),
-///     Rule::require(ability,owner.ge(1)),
-/// ])?;
-/// let _plan=policy.bind(ctx,ability);
+/// let policy=ValidatedPolicy::new(vec![Rule::allow(ability,!locked.eq(true))])?;
+/// let _plan=policy.bind_authorization(ctx,ability)?;
 /// # Ok(())
 /// # }
 /// ```

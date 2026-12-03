@@ -1,4 +1,6 @@
 # ADR 0003: Authoritative revision fencing
+
+Historical design record: tenant-only storage/API details are superseded by ADR 0011.
 Do not use cached final allow decisions or TTL as revocation controls. Cache
 only immutable context-bound plans. Native Laravel writer query reads current
 revision, then checks the exact same version/revision within every SQL query.

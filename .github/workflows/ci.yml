@@ -13,6 +13,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test -p laravel-authority --no-default-features --locked
+      - run: scripts/test-consumer.sh
       - run: cargo doc --workspace --no-deps --locked
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"

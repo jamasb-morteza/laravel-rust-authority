@@ -8,10 +8,9 @@ enum Ability {
 impl Resource for File {
     type Ability = Ability;
     type Id = i64;
-    type Tenant = i64;
-    type Principal = i64;
     const TABLE: &'static str = "files";
-    const TENANT_FIELD: &'static str = "tenant_id";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
     const FIELDS: &'static [Field] = &[
         Field {
             name: "id",
@@ -31,15 +30,56 @@ impl Resource for File {
         },
     ];
 }
-fn context() -> Context {
-    Context::from_verified_membership(TenantId(1), PrincipalId(7))
+
+struct UserModel;
+impl EntityModel for UserModel {
+    type Id = i64;
+    const ALIAS: &'static str = "user";
+}
+struct UuidUserModel;
+impl EntityModel for UuidUserModel {
+    type Id = Uuid;
+    const ALIAS: &'static str = "uuid_user";
+}
+
+fn fixture_context(
+    tenant: SecurityId,
+    id: SecurityId,
+    alias: &'static str,
+) -> AuthorizationContext {
+    let config = BoundaryConfig::new(
+        "default_app",
+        "primary",
+        BoundaryMode::Tenant(tenant.kind()),
+    )
+    .unwrap();
+    let registry = IdentityRegistry::new(
+        config,
+        vec![EntityType {
+            alias,
+            id_kind: id.kind(),
+            eligibility: EntityEligibility {
+                principal: true,
+                actor: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let identity = registry
+        .resolve(config.resolve(Some(tenant)).unwrap(), alias, id)
+        .unwrap();
+    registry.from_verified_direct_actor(identity).unwrap()
+}
+fn context() -> AuthorizationContext {
+    fixture_context(1_i64.into(), 7_i64.into(), "user")
 }
 fn rules() -> Vec<Rule<File>> {
     vec![
         Rule {
             ability: Ability::View,
             effect: Effect::Allow,
-            when: Expr::Eq("owner_id", Operand::Principal),
+            when: Expr::Eq("owner_id", Operand::PrincipalOf("user", Kind::Integer)),
         },
         Rule {
             ability: Ability::View,
@@ -98,7 +138,7 @@ fn type_mismatch_and_injection_rejected() {
         let r = [Rule {
             ability: Ability::View,
             effect: Effect::Allow,
-            when: Expr::Eq(name, Operand::Principal),
+            when: Expr::Eq(name, Operand::PrincipalOf("user", Kind::Integer)),
         }];
         assert!(matches!(
             compile::<File>(&context(), Ability::View, &r),
@@ -127,7 +167,7 @@ fn missing_under_negation() {
 }
 #[test]
 fn empty_and_depth_rejected() {
-    let mut e = Expr::Eq("owner_id", Operand::Principal);
+    let mut e = Expr::Eq("owner_id", Operand::PrincipalOf("user", Kind::Integer));
     for _ in 0..34 {
         e = Expr::Not(Box::new(e));
     }
@@ -154,7 +194,12 @@ const TENANT: TypedField<File, i64> = TypedField::new("tenant_id");
 #[test]
 fn typed_dsl_constraints_and_explanations() {
     let rules = vec![
-        Rule::allow(Ability::View, OWNER.eq_principal().or(OWNER.one_of([8, 9]))),
+        Rule::allow(
+            Ability::View,
+            OWNER
+                .eq_principal_of::<UserModel>()
+                .or(OWNER.one_of([8, 9])),
+        ),
         Rule::deny(Ability::View, LOCKED.eq(true)),
         Rule::require(
             Ability::View,
@@ -162,20 +207,23 @@ fn typed_dsl_constraints_and_explanations() {
         ),
     ];
     let policy = ValidatedPolicy::new(rules).unwrap();
-    let plan = policy.bind(&context(), Ability::View);
+    let plan = policy
+        .bind_authorization(&context(), Ability::View)
+        .unwrap();
     for (r, reason) in [
         (row(1, 7, false), Reason::Allowed),
         (row(1, 8, false), Reason::Allowed),
         (row(1, 9, false), Reason::RequiredConstraint),
         (row(1, 7, true), Reason::ExplicitDeny),
-        (row(2, 7, false), Reason::TenantBoundary),
+        (row(2, 7, false), Reason::AuthorizationBoundary),
     ] {
         assert_eq!(plan.explain(&r).reason, reason);
     }
     let no_match = ValidatedPolicy::new(vec![Rule::allow(Ability::View, OWNER.eq(42))]).unwrap();
     assert_eq!(
         no_match
-            .bind(&context(), Ability::View)
+            .bind_authorization(&context(), Ability::View)
+            .unwrap()
             .explain(&row(1, 7, false))
             .reason,
         Reason::NoApplicableAllow
@@ -189,7 +237,9 @@ fn constant_folding_preserves_required_attributes() {
         Rule::deny(Ability::View, TypedExpr::never().and(OWNER.eq(7))),
     ])
     .unwrap();
-    let plan = policy.bind(&context(), Ability::View);
+    let plan = policy
+        .bind_authorization(&context(), Ability::View)
+        .unwrap();
     let mut r = row(1, 7, false);
     assert!(plan.check(&r).allowed());
     r.remove("locked");
@@ -218,7 +268,7 @@ fn validation_checks_inactive_abilities_and_field_declarations() {
                 Rule {
                     ability: Ability::Delete,
                     effect: Effect::Allow,
-                    when: Expr::Eq("unknown", Operand::Principal)
+                    when: Expr::Eq("unknown", Operand::PrincipalOf("user", Kind::Integer))
                 },
             ]
         )
@@ -267,10 +317,9 @@ struct UuidFile;
 impl Resource for UuidFile {
     type Ability = Ability;
     type Id = Uuid;
-    type Tenant = Uuid;
-    type Principal = Uuid;
     const TABLE: &'static str = "uuid_files";
-    const TENANT_FIELD: &'static str = "tenant_id";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Uuid);
     const FIELDS: &'static [Field] = &[
         Field {
             name: "id",
@@ -290,15 +339,19 @@ impl Resource for UuidFile {
         },
     ];
 }
+
 #[test]
 fn uuid_context_and_resource_id() {
     let (tenant, owner, id) = (Uuid::from_u128(1), Uuid::from_u128(7), Uuid::from_u128(8));
-    let context = Context::from_verified_membership(TenantId(tenant), PrincipalId(owner));
+    let context = fixture_context(tenant.into(), owner.into(), "uuid_user");
     let owner_field = TypedField::<UuidFile, Uuid>::new("owner_id");
     let plan = compile::<UuidFile>(
         &context,
         Ability::View,
-        &[Rule::allow(Ability::View, owner_field.eq_principal())],
+        &[Rule::allow(
+            Ability::View,
+            owner_field.eq_principal_of::<UuidUserModel>(),
+        )],
     )
     .unwrap();
     let mut r = Row::from([
@@ -308,7 +361,7 @@ fn uuid_context_and_resource_id() {
     ]);
     assert!(plan.check(&r).allowed());
     r.insert("tenant_id", Value::Uuid(Uuid::from_u128(2)));
-    assert_eq!(plan.explain(&r).reason, Reason::TenantBoundary);
+    assert_eq!(plan.explain(&r).reason, Reason::AuthorizationBoundary);
     assert_ne!(1_i64.revision_key(), tenant.revision_key());
     assert_eq!(ResourceId::<UuidFile>::new(id).value(), id);
 }
@@ -352,16 +405,21 @@ fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
         when: Expr::Eq("locked", Operand::Literal(Value::Boolean(true))),
     }])
     .unwrap();
-    let plan = policy.bind_with_permissions(&context(), Ability::View, &catalog);
+    let plan = policy
+        .bind_with_permissions(&context(), Ability::View, &catalog)
+        .unwrap();
     assert!(plan.requires_permission_state());
     assert!(
         !policy
-            .bind(&context(), Ability::View)
+            .bind_authorization(&context(), Ability::View)
+            .unwrap()
             .requires_permission_state()
     );
     let always_denied =
         ValidatedPolicy::new(vec![Rule::deny(Ability::View, TypedExpr::<File>::always())]).unwrap();
-    let normalized = always_denied.bind_with_permissions(&context(), Ability::View, &catalog);
+    let normalized = always_denied
+        .bind_with_permissions(&context(), Ability::View, &catalog)
+        .unwrap();
     assert_eq!(normalized.predicate(), &Predicate::Constant(false));
     assert!(normalized.requires_permission_state());
     assert_eq!(plan.check(&row(1, 7, true)), Decision::Denied);
@@ -372,10 +430,424 @@ fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
         Reason::ExternalAuthorizationRequired
     );
     let required = ValidatedPolicy::new(vec![Rule::require(Ability::View, OWNER.eq(99))]).unwrap();
-    let required_plan = required.bind_with_permissions(&context(), Ability::View, &catalog);
+    let required_plan = required
+        .bind_with_permissions(&context(), Ability::View, &catalog)
+        .unwrap();
     assert_eq!(
         required_plan.explain(&row(1, 7, false)).reason,
         Reason::RequiredConstraint
     );
     assert_eq!(plan.check(&row(2, 7, false)), Decision::Denied);
+}
+
+struct StandaloneDocument;
+impl Resource for StandaloneDocument {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "documents";
+    const AUTHORITY_KEY: &'static str = "documents";
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_id_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_id_uuid",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+const DOCUMENT_OWNER: TypedIdentityField<StandaloneDocument> =
+    TypedIdentityField::new("owner_type", "owner_id_bigint", "owner_id_uuid");
+
+struct RegisteredUser;
+impl EntityModel for RegisteredUser {
+    type Id = i64;
+    const ALIAS: &'static str = "user";
+}
+struct RegisteredContact;
+impl EntityModel for RegisteredContact {
+    type Id = i64;
+    const ALIAS: &'static str = "contact";
+}
+fn standalone_registry() -> (
+    IdentityRegistry,
+    AuthorizationBoundary,
+    EntityIdentity,
+    EntityIdentity,
+) {
+    let config =
+        BoundaryConfig::new("authority_demo", "primary", BoundaryMode::Standalone).unwrap();
+    let registry = IdentityRegistry::new(
+        config,
+        vec![
+            EntityType {
+                alias: "user",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "contact",
+                id_kind: IdKind::BigInt,
+                eligibility: EntityEligibility {
+                    principal: true,
+                    resource: true,
+                    ..Default::default()
+                },
+            },
+            EntityType {
+                alias: "service_account",
+                id_kind: IdKind::Uuid,
+                eligibility: EntityEligibility {
+                    actor: true,
+                    principal: true,
+                    ..Default::default()
+                },
+            },
+        ],
+    )
+    .unwrap();
+    let boundary = config.resolve(None).unwrap();
+    let user = registry
+        .resolve_model(boundary, ModelId::<RegisteredUser>::new(42))
+        .unwrap();
+    let contact = registry
+        .resolve_model(boundary, ModelId::<RegisteredContact>::new(42))
+        .unwrap();
+    (registry, boundary, user, contact)
+}
+
+struct TenantDocument;
+impl Resource for TenantDocument {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "tenant_documents";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_id_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_id_uuid",
+            kind: Kind::Uuid,
+        },
+    ];
+}
+const TENANT_DOCUMENT_OWNER: TypedIdentityField<TenantDocument> =
+    TypedIdentityField::new("owner_type", "owner_id_bigint", "owner_id_uuid");
+
+fn document_row(
+    id: i64,
+    owner_type: &'static str,
+    bigint_id: Option<i64>,
+    uuid_id: Option<Uuid>,
+    locked: bool,
+) -> Row {
+    let mut row = Row::from([
+        ("id", Value::Integer(id)),
+        ("owner_type", Value::Text(owner_type)),
+        ("locked", Value::Boolean(locked)),
+    ]);
+    if let Some(id) = bigint_id {
+        row.insert("owner_id_bigint", Value::Integer(id));
+    }
+    if let Some(id) = uuid_id {
+        row.insert("owner_id_uuid", Value::Uuid(id));
+    }
+    row
+}
+
+#[test]
+fn standalone_resource_has_no_tenant_or_principal_type_contract() {
+    let (registry, boundary, user, contact) = standalone_registry();
+    assert_eq!(boundary.tenant(), None);
+    assert_eq!(StandaloneDocument::TENANT_FIELD, None);
+    assert_eq!(StandaloneDocument::TENANT_KIND, None);
+    assert!(!registry.entity_type("contact").unwrap().eligibility.actor);
+
+    let context = registry.from_verified_direct_actor(user).unwrap();
+    let policy = ValidatedPolicy::new(vec![
+        Rule::allow(Ability::View, DOCUMENT_OWNER.eq_principal()),
+        Rule::deny(
+            Ability::View,
+            TypedField::<StandaloneDocument, bool>::new("locked").eq(true),
+        ),
+    ])
+    .unwrap();
+    let plan = policy.bind_authorization(&context, Ability::View).unwrap();
+
+    assert_eq!(
+        plan.check(&document_row(1, "user", Some(42), None, false)),
+        Decision::Allowed
+    );
+    assert_eq!(
+        plan.check(&document_row(2, "contact", Some(42), None, false)),
+        Decision::Denied
+    );
+    assert_eq!(
+        plan.check(&document_row(3, "user", Some(43), None, false)),
+        Decision::Denied
+    );
+    assert_eq!(
+        plan.check(&document_row(4, "user", Some(42), None, true)),
+        Decision::Denied
+    );
+    assert_eq!(
+        plan.check(&document_row(
+            5,
+            "service_account",
+            None,
+            Some(Uuid::from_u128(42)),
+            false
+        )),
+        Decision::Denied
+    );
+
+    let explicit_contact = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        DOCUMENT_OWNER.eq_identity(contact),
+    )])
+    .unwrap()
+    .bind_authorization(&context, Ability::View)
+    .unwrap();
+    assert_eq!(
+        explicit_contact.check(&document_row(2, "contact", Some(42), None, false)),
+        Decision::Allowed
+    );
+    assert_eq!(
+        explicit_contact.check(&document_row(1, "user", Some(42), None, false)),
+        Decision::Denied
+    );
+}
+
+#[test]
+fn optional_tenancy_uses_the_same_identity_aware_resource_contract() {
+    let config = BoundaryConfig::new(
+        "authority_tenant_demo",
+        "primary",
+        BoundaryMode::Tenant(IdKind::BigInt),
+    )
+    .unwrap();
+    let registry = IdentityRegistry::new(
+        config,
+        vec![EntityType {
+            alias: "user",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                actor: true,
+                principal: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert_eq!(config.resolve(None), Err(IdentityError::MissingTenant));
+    let boundary = config.resolve(Some(7_i64.into())).unwrap();
+    let actor = registry.resolve(boundary, "user", 42_i64.into()).unwrap();
+    let context = registry.from_verified_direct_actor(actor).unwrap();
+    let policy = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        TENANT_DOCUMENT_OWNER.eq_principal(),
+    )])
+    .unwrap();
+    let plan = policy.bind_authorization(&context, Ability::View).unwrap();
+
+    let in_boundary = Row::from([
+        ("id", Value::Integer(1)),
+        ("tenant_id", Value::Integer(7)),
+        ("owner_type", Value::Text("user")),
+        ("owner_id_bigint", Value::Integer(42)),
+    ]);
+    let outside_boundary = Row::from([
+        ("id", Value::Integer(2)),
+        ("tenant_id", Value::Integer(8)),
+        ("owner_type", Value::Text("user")),
+        ("owner_id_bigint", Value::Integer(42)),
+    ]);
+    assert_eq!(plan.check(&in_boundary), Decision::Allowed);
+    assert_eq!(
+        plan.explain(&outside_boundary).reason,
+        Reason::AuthorizationBoundary
+    );
+
+    let standalone_config =
+        BoundaryConfig::new("authority_tenant_demo", "primary", BoundaryMode::Standalone).unwrap();
+    let standalone_registry = IdentityRegistry::new(
+        standalone_config,
+        vec![EntityType {
+            alias: "user",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                actor: true,
+                principal: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let standalone_actor = standalone_registry
+        .resolve(
+            standalone_config.resolve(None).unwrap(),
+            "user",
+            42_i64.into(),
+        )
+        .unwrap();
+    let standalone_context = standalone_registry
+        .from_verified_direct_actor(standalone_actor)
+        .unwrap();
+    assert_eq!(
+        policy
+            .bind_authorization(&standalone_context, Ability::View)
+            .err(),
+        Some(Error::BoundaryMismatch)
+    );
+}
+
+#[test]
+fn identity_context_rejects_resource_and_identity_boundary_mismatch() {
+    let (registry, _boundary, user, contact) = standalone_registry();
+    let context = registry.from_verified_direct_actor(user).unwrap();
+    let policy = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        DOCUMENT_OWNER.eq_identity(contact),
+    )])
+    .unwrap();
+
+    let other_config =
+        BoundaryConfig::new("other_app", "primary", BoundaryMode::Standalone).unwrap();
+    let other_registry = IdentityRegistry::new(
+        other_config,
+        vec![EntityType {
+            alias: "contact",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                principal: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let other_boundary = other_config.resolve(None).unwrap();
+    let other_contact = other_registry
+        .resolve(other_boundary, "contact", 42_i64.into())
+        .unwrap();
+    let foreign_policy = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        DOCUMENT_OWNER.eq_identity(other_contact),
+    )])
+    .unwrap();
+    assert_eq!(
+        foreign_policy
+            .bind_authorization(&context, Ability::View)
+            .err(),
+        Some(Error::BoundaryMismatch)
+    );
+
+    let other_storage =
+        BoundaryConfig::new("authority_demo", "replica", BoundaryMode::Standalone).unwrap();
+    let other_storage_registry = IdentityRegistry::new(
+        other_storage,
+        vec![EntityType {
+            alias: "user",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                actor: true,
+                principal: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let other_storage_actor = other_storage_registry
+        .resolve(other_storage.resolve(None).unwrap(), "user", 42_i64.into())
+        .unwrap();
+    let other_storage_context = other_storage_registry
+        .from_verified_direct_actor(other_storage_actor)
+        .unwrap();
+    assert_eq!(
+        policy
+            .bind_authorization(&other_storage_context, Ability::View)
+            .err(),
+        Some(Error::BoundaryMismatch)
+    );
+}
+
+#[test]
+fn single_type_owner_mapping_rejects_other_entity_with_same_id() {
+    let ctx = fixture_context(1_i64.into(), 7_i64.into(), "contact");
+    let policy = ValidatedPolicy::new(rules()).unwrap();
+    let plan = policy.bind_authorization(&ctx, Ability::View).unwrap();
+    assert_eq!(plan.check(&row(1, 7, false)), Decision::Denied);
+}
+
+#[test]
+fn malformed_polymorphic_owner_fails_closed_even_under_negation_or_folding() {
+    let (registry, _, user, _) = standalone_registry();
+    let ctx = registry.from_verified_direct_actor(user).unwrap();
+    let policy = ValidatedPolicy::new(vec![Rule::allow(
+        Ability::View,
+        TypedExpr::always().or(!DOCUMENT_OWNER.eq_principal()),
+    )])
+    .unwrap();
+    let plan = policy.bind_authorization(&ctx, Ability::View).unwrap();
+    let mut missing = document_row(1, "user", None, None, false);
+    assert_eq!(plan.check(&missing), Decision::Indeterminate);
+    missing.insert("owner_id_bigint", Value::Integer(42));
+    missing.insert("owner_id_uuid", Value::Uuid(Uuid::from_u128(42)));
+    assert_eq!(plan.check(&missing), Decision::Indeterminate);
+    missing.remove("owner_id_uuid");
+    assert!(plan.check(&missing).allowed());
+}
+#[test]
+fn conventional_morph_pair_matches_entity_type_and_native_id() {
+    let (registry, _, user, _) = standalone_registry();
+    let ctx = registry.from_verified_direct_actor(user).unwrap();
+    let field = TypedMorphField::<StandaloneDocument, i64>::new("owner_type", "owner_id_bigint");
+    let policy =
+        ValidatedPolicy::new(vec![Rule::allow(Ability::View, field.eq_principal())]).unwrap();
+    let plan = policy.bind_authorization(&ctx, Ability::View).unwrap();
+    assert!(
+        plan.check(&document_row(1, "user", Some(42), None, false))
+            .allowed()
+    );
+    assert!(
+        !plan
+            .check(&document_row(1, "contact", Some(42), None, false))
+            .allowed()
+    );
+    assert!(
+        !plan
+            .check(&document_row(1, "user", None, None, false))
+            .allowed()
+    );
 }

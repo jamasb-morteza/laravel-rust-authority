@@ -1,7 +1,11 @@
 //! Tenant-scoped role and direct-permission administration.
-use crate::RevisionStore;
+use crate::{
+    Authority,
+    revision::{Eligibility, require_identity},
+};
 use authority_core::{
-    Identifier, PermissionCatalog, PermissionEffect, PrincipalId, Resource, TenantId,
+    AuthorizationBoundary, EntityIdentity, Identifier, PermissionCatalog, PermissionEffect,
+    Resource,
 };
 use laravel::{
     abort_with,
@@ -47,7 +51,7 @@ fn valid_role_key(value: &str) -> bool {
 
 async fn require_role(
     tx: &mut AnyTransaction<'_>,
-    tenant_key: &str,
+    boundary_key: &str,
     role_id: RoleId,
 ) -> laravel::Result<()> {
     let id = role_id.get();
@@ -55,7 +59,7 @@ async fn require_role(
         tx,
         "SELECT EXISTS (
             SELECT 1 FROM authority_roles
-            WHERE tenant_key = {tenant_key} AND id = {id}
+            WHERE boundary_key = {boundary_key} AND id = {id}
         )"
     )
     .scalar::<bool>()
@@ -73,11 +77,11 @@ async fn require_role(
 /// fail closed instead of creating an unbounded recursive query.
 async fn rebuild_role_closure(
     tx: &mut AnyTransaction<'_>,
-    tenant_key: &str,
+    boundary_key: &str,
 ) -> laravel::Result<()> {
     db::query!(
         tx,
-        "DELETE FROM authority_role_closure WHERE tenant_key = {tenant_key}"
+        "DELETE FROM authority_role_closure WHERE boundary_key = {boundary_key}"
     )
     .statement()
     .await?;
@@ -85,10 +89,10 @@ async fn rebuild_role_closure(
     db::query!(
         tx,
         "INSERT INTO authority_role_closure
-            (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-         SELECT tenant_key, id, id, 0, 0
+            (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+         SELECT boundary_key, id, id, 0, 0
          FROM authority_roles
-         WHERE tenant_key = {tenant_key}"
+         WHERE boundary_key = {boundary_key}"
     )
     .insert()
     .await?;
@@ -98,12 +102,12 @@ async fn rebuild_role_closure(
         "WITH RECURSIVE reachable (ancestor_role_id, descendant_role_id) AS (
             SELECT role_id, inherited_role_id
             FROM authority_role_inheritance
-            WHERE tenant_key = {tenant_key}
+            WHERE boundary_key = {boundary_key}
             UNION
             SELECT reachable.ancestor_role_id, edge.inherited_role_id
             FROM reachable
             JOIN authority_role_inheritance edge
-              ON edge.tenant_key = {tenant_key}
+              ON edge.boundary_key = {boundary_key}
              AND edge.role_id = reachable.descendant_role_id
          )
          SELECT EXISTS (
@@ -124,13 +128,13 @@ async fn rebuild_role_closure(
             (ancestor_role_id, descendant_role_id, depth) AS (
             SELECT role_id, inherited_role_id, 1::SMALLINT
             FROM authority_role_inheritance
-            WHERE tenant_key = {tenant_key}
+            WHERE boundary_key = {boundary_key}
             UNION
             SELECT paths.ancestor_role_id, edge.inherited_role_id,
                    (paths.depth + 1)::SMALLINT
             FROM paths
             JOIN authority_role_inheritance edge
-              ON edge.tenant_key = {tenant_key}
+              ON edge.boundary_key = {boundary_key}
              AND edge.role_id = paths.descendant_role_id
             WHERE paths.depth < {ROLE_HIERARCHY_DEPTH_PROBE}
          )
@@ -152,19 +156,19 @@ async fn rebuild_role_closure(
             (ancestor_role_id, descendant_role_id, depth) AS (
             SELECT role_id, inherited_role_id, 1::SMALLINT
             FROM authority_role_inheritance
-            WHERE tenant_key = {tenant_key}
+            WHERE boundary_key = {boundary_key}
             UNION
             SELECT paths.ancestor_role_id, edge.inherited_role_id,
                    (paths.depth + 1)::SMALLINT
             FROM paths
             JOIN authority_role_inheritance edge
-              ON edge.tenant_key = {tenant_key}
+              ON edge.boundary_key = {boundary_key}
              AND edge.role_id = paths.descendant_role_id
             WHERE paths.depth < {MAX_ROLE_HIERARCHY_DEPTH}
          )
          INSERT INTO authority_role_closure
-            (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-         SELECT {tenant_key}, ancestor_role_id, descendant_role_id,
+            (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+         SELECT {boundary_key}, ancestor_role_id, descendant_role_id,
                 MIN(depth)::SMALLINT, MAX(depth)::SMALLINT
          FROM paths
          GROUP BY ancestor_role_id, descendant_role_id"
@@ -177,14 +181,14 @@ async fn rebuild_role_closure(
 
 pub(crate) async fn permission_id(
     tx: &mut AnyTransaction<'_>,
-    tenant_key: &str,
+    boundary_key: &str,
     resource_key: &str,
     permission_key: &str,
 ) -> laravel::Result<i64> {
     db::query!(
         tx,
         "SELECT id FROM authority_permissions
-         WHERE tenant_key = {tenant_key}
+         WHERE boundary_key = {boundary_key}
            AND resource_key = {resource_key}
            AND permission_key = {permission_key}"
     )
@@ -199,27 +203,32 @@ pub(crate) async fn permission_id(
 /// transaction. Callers must authorize administration and verify target
 /// membership before invoking it. Never expose this store directly to HTTP.
 pub struct RbacStore<R: Resource> {
+    authority: Authority,
     catalog: PermissionCatalog<R>,
 }
 impl<R: Resource> RbacStore<R> {
-    pub fn new(catalog: PermissionCatalog<R>) -> Self {
-        Self { catalog }
+    pub fn new(authority: Authority, catalog: PermissionCatalog<R>) -> Self {
+        Self { authority, catalog }
     }
 
     /// Register immutable permission keys for this tenant. Repeated calls are
     /// idempotent; permission keys must never be reused for changed semantics.
-    pub async fn provision(&self, tenant: TenantId<R::Tenant>) -> laravel::Result<()> {
-        let tenant_key = tenant.0.revision_key();
+    pub async fn provision(&self, tenant: AuthorizationBoundary) -> laravel::Result<()> {
+        let boundary_key = tenant.key();
         let resource_key = self.catalog.resource_key();
         let entries = self.catalog.entries().to_vec();
-        RevisionStore::mutate(tenant, async |tx| {
+        self.authority.revisions().mutate(tenant, async |tx| {
+            let id_kind = match R::Id::KIND { authority_core::Kind::Integer => 1_i16, authority_core::Kind::Uuid => 2_i16, _ => return Err(abort_with(422, "Invalid resource identifier")) };
+            let registered = db::query!(tx, "SELECT EXISTS (SELECT 1 FROM authority_entity_types
+                WHERE boundary_key={boundary_key} AND entity_type={resource_key} AND id_kind={id_kind} AND resource)").scalar::<bool>().await?;
+            if registered != Some(true) { return Err(abort_with(422, "Resource type is not registered")); }
             for entry in entries {
                 let permission_key = entry.key();
                 db::query!(
                     tx,
-                    "INSERT INTO authority_permissions (tenant_key, resource_key, permission_key)
-                     VALUES ({tenant_key}, {resource_key}, {permission_key})
-                     ON CONFLICT (tenant_key, resource_key, permission_key) DO NOTHING"
+                    "INSERT INTO authority_permissions (boundary_key, resource_key, resource_id_kind, permission_key)
+                     VALUES ({boundary_key}, {resource_key}, {id_kind}, {permission_key})
+                     ON CONFLICT (boundary_key, resource_key, permission_key) DO NOTHING"
                 )
                 .insert()
                 .await?;
@@ -231,30 +240,70 @@ impl<R: Resource> RbacStore<R> {
 
     pub async fn create_role(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role_key: &str,
     ) -> laravel::Result<RoleId> {
+        self.create_role_internal(tenant, role_key, None).await
+    }
+
+    /// An immutable type-restricted role. Inheritance must not broaden its
+    /// eligible principal types; a restricted role may inherit a wider role.
+    pub async fn create_role_for_types(
+        &self,
+        tenant: AuthorizationBoundary,
+        role_key: &str,
+        types: &[&str],
+    ) -> laravel::Result<RoleId> {
+        if types.is_empty() || types.len() > 256 {
+            return Err(abort_with(422, "Invalid role entity type list"));
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        if types.iter().any(|t| !unique.insert(*t)) {
+            return Err(abort_with(422, "Duplicate role entity type"));
+        }
+        self.create_role_internal(tenant, role_key, Some(types))
+            .await
+    }
+
+    async fn create_role_internal(
+        &self,
+        tenant: AuthorizationBoundary,
+        role_key: &str,
+        types: Option<&[&str]>,
+    ) -> laravel::Result<RoleId> {
+        let unrestricted = types.is_none();
         if !valid_role_key(role_key) {
             return Err(abort_with(422, "Invalid role key"));
         }
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let role_key = role_key.to_owned();
-        RevisionStore::mutate(tenant, async |tx| {
+        self.authority.revisions().mutate(tenant, async |tx| {
             let row = db::query!(
                 tx,
-                "INSERT INTO authority_roles (tenant_key, role_key)
-                 VALUES ({tenant_key}, {role_key})
+                "INSERT INTO authority_roles (boundary_key, role_key, unrestricted)
+                 VALUES ({boundary_key}, {role_key}, {unrestricted})
                  RETURNING id, role_key"
             )
             .insert_returning_as::<RoleRow>()
             .await?
             .ok_or_else(|| abort_with(500, "Role insert returned no ID"))?;
             let role_id = row.id;
+            if let Some(types)=types {
+                for entity_type in types {
+                    let entity_type=*entity_type;
+                    let added=db::query!(tx, "INSERT INTO authority_role_entity_types (boundary_key,role_id,entity_type)
+                        SELECT {boundary_key},{role_id},{entity_type}
+                        WHERE EXISTS (SELECT 1 FROM authority_entity_types WHERE boundary_key={boundary_key}
+                           AND entity_type={entity_type} AND principal)
+                        RETURNING role_id").scalar::<i64>().await?;
+                    if added != Some(role_id) { return Err(abort_with(422,"Role type is not an eligible principal")); }
+                }
+            }
             db::query!(
                 tx,
                 "INSERT INTO authority_role_closure
-                    (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-                 VALUES ({tenant_key}, {role_id}, {role_id}, 0, 0)"
+                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 VALUES ({boundary_key}, {role_id}, {role_id}, 0, 0)"
             )
             .insert()
             .await?;
@@ -266,14 +315,14 @@ impl<R: Resource> RbacStore<R> {
     /// Read one role from the authoritative writer, scoped to the tenant.
     pub async fn find_role(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role_key: &str,
     ) -> laravel::Result<Option<Role>> {
-        let tenant_key = tenant.0.revision_key();
-        let connection = db::default_connection()?;
+        let boundary_key = tenant.key();
+        let connection = self.authority.connection(tenant)?;
         let row = connection
             .table("authority_roles")
-            .filter(db::col("tenant_key").eq(tenant_key))
+            .filter(db::col("boundary_key").eq(boundary_key))
             .filter(db::col("role_key").eq(role_key))
             .select(["id", "role_key"])
             .use_write_connection()
@@ -289,23 +338,25 @@ impl<R: Resource> RbacStore<R> {
     /// tenant revision and all cascaded changes commit or roll back together.
     pub async fn delete_role(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let role_id = role.get();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            db::query!(
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_role(tx, &boundary_key, role).await?;
+                db::query!(
                 tx,
-                "DELETE FROM authority_roles WHERE tenant_key = {tenant_key} AND id = {role_id}"
+                "DELETE FROM authority_roles WHERE boundary_key = {boundary_key} AND id = {role_id}"
             )
             .statement()
             .await?;
-            rebuild_role_closure(tx, &tenant_key).await?;
-            Ok(())
-        })
-        .await
+                rebuild_role_closure(tx, &boundary_key).await?;
+                Ok(())
+            })
+            .await
     }
 
     /// Make a role inherit all permissions from another role.
@@ -316,138 +367,173 @@ impl<R: Resource> RbacStore<R> {
     /// and closure updates atomic with respect to other package mutations.
     pub async fn inherit_role(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role: RoleId,
         inherited_role: RoleId,
     ) -> laravel::Result<()> {
         if role == inherited_role {
             return Err(abort_with(422, "A role cannot inherit itself"));
         }
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let role_id = role.get();
         let inherited_role_id = inherited_role.get();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            require_role(tx, &tenant_key, inherited_role).await?;
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_role(tx, &boundary_key, role).await?;
+                require_role(tx, &boundary_key, inherited_role).await?;
 
-            let would_cycle = db::query!(
-                tx,
-                "SELECT EXISTS (
+                let compatible = db::query!(
+                    tx,
+                    "SELECT EXISTS (
+                SELECT 1 FROM authority_roles parent CROSS JOIN authority_roles child
+                WHERE parent.boundary_key={boundary_key} AND child.boundary_key={boundary_key}
+                  AND parent.id={role_id} AND child.id={inherited_role_id}
+                  AND (child.unrestricted OR (NOT parent.unrestricted AND NOT EXISTS (
+                     SELECT 1 FROM authority_role_entity_types p
+                     WHERE p.boundary_key={boundary_key} AND p.role_id={role_id}
+                     AND NOT EXISTS (SELECT 1 FROM authority_role_entity_types c
+                       WHERE c.boundary_key={boundary_key} AND c.role_id={inherited_role_id}
+                         AND c.entity_type=p.entity_type)
+                  ))) )"
+                )
+                .scalar::<bool>()
+                .await?;
+                if compatible != Some(true) {
+                    return Err(abort_with(
+                        422,
+                        "Inherited role restricts eligible entity types",
+                    ));
+                }
+
+                let would_cycle = db::query!(
+                    tx,
+                    "SELECT EXISTS (
                     SELECT 1 FROM authority_role_closure
-                    WHERE tenant_key = {tenant_key}
+                    WHERE boundary_key = {boundary_key}
                       AND ancestor_role_id = {inherited_role_id}
                       AND descendant_role_id = {role_id}
                 )"
-            )
-            .scalar::<bool>()
-            .await?
-            .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-            if would_cycle {
-                return Err(abort_with(409, "Role inheritance would create a cycle"));
-            }
+                )
+                .scalar::<bool>()
+                .await?
+                .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+                if would_cycle {
+                    return Err(abort_with(409, "Role inheritance would create a cycle"));
+                }
 
-            let exceeds_depth = db::query!(
-                tx,
-                "SELECT COALESCE(MAX(
+                let exceeds_depth = db::query!(
+                    tx,
+                    "SELECT COALESCE(MAX(
                     ancestors.max_depth::INTEGER + 1 + descendants.max_depth::INTEGER
                  ), 0) > {MAX_ROLE_HIERARCHY_DEPTH}
                  FROM authority_role_closure ancestors
                  CROSS JOIN authority_role_closure descendants
-                 WHERE ancestors.tenant_key = {tenant_key}
+                 WHERE ancestors.boundary_key = {boundary_key}
                    AND ancestors.descendant_role_id = {role_id}
-                   AND descendants.tenant_key = {tenant_key}
+                   AND descendants.boundary_key = {boundary_key}
                    AND descendants.ancestor_role_id = {inherited_role_id}"
-            )
-            .scalar::<bool>()
-            .await?
-            .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-            if exceeds_depth {
-                return Err(abort_with(
-                    422,
-                    "Role hierarchy exceeds maximum depth of 16",
-                ));
-            }
+                )
+                .scalar::<bool>()
+                .await?
+                .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+                if exceeds_depth {
+                    return Err(abort_with(
+                        422,
+                        "Role hierarchy exceeds maximum depth of 16",
+                    ));
+                }
 
-            db::query!(
-                tx,
-                "INSERT INTO authority_role_inheritance
-                    (tenant_key, role_id, inherited_role_id)
-                 VALUES ({tenant_key}, {role_id}, {inherited_role_id})
+                db::query!(
+                    tx,
+                    "INSERT INTO authority_role_inheritance
+                    (boundary_key, role_id, inherited_role_id)
+                 VALUES ({boundary_key}, {role_id}, {inherited_role_id})
                  ON CONFLICT DO NOTHING"
-            )
-            .insert()
-            .await?;
+                )
+                .insert()
+                .await?;
 
-            db::query!(
-                tx,
-                "INSERT INTO authority_role_closure
-                    (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-                 SELECT {tenant_key}, ancestors.ancestor_role_id,
+                db::query!(
+                    tx,
+                    "INSERT INTO authority_role_closure
+                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 SELECT {boundary_key}, ancestors.ancestor_role_id,
                         descendants.descendant_role_id,
                         (ancestors.min_depth + 1 + descendants.min_depth)::SMALLINT,
                         (ancestors.max_depth + 1 + descendants.max_depth)::SMALLINT
                  FROM authority_role_closure ancestors
                  CROSS JOIN authority_role_closure descendants
-                 WHERE ancestors.tenant_key = {tenant_key}
+                 WHERE ancestors.boundary_key = {boundary_key}
                    AND ancestors.descendant_role_id = {role_id}
-                   AND descendants.tenant_key = {tenant_key}
+                   AND descendants.boundary_key = {boundary_key}
                    AND descendants.ancestor_role_id = {inherited_role_id}
-                 ON CONFLICT (tenant_key, ancestor_role_id, descendant_role_id)
+                 ON CONFLICT (boundary_key, ancestor_role_id, descendant_role_id)
                  DO UPDATE SET
                     min_depth = LEAST(authority_role_closure.min_depth, EXCLUDED.min_depth),
                     max_depth = GREATEST(authority_role_closure.max_depth, EXCLUDED.max_depth)"
-            )
-            .insert()
-            .await?;
-            Ok(())
-        })
-        .await
+                )
+                .insert()
+                .await?;
+                Ok(())
+            })
+            .await
     }
 
     /// Remove one direct inheritance edge and rebuild the transitive closure.
     /// Other paths (for example the second half of a diamond) remain effective.
     pub async fn revoke_inherited_role(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role: RoleId,
         inherited_role: RoleId,
     ) -> laravel::Result<()> {
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let role_id = role.get();
         let inherited_role_id = inherited_role.get();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            require_role(tx, &tenant_key, inherited_role).await?;
-            db::query!(
-                tx,
-                "DELETE FROM authority_role_inheritance
-                 WHERE tenant_key = {tenant_key}
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_role(tx, &boundary_key, role).await?;
+                require_role(tx, &boundary_key, inherited_role).await?;
+                db::query!(
+                    tx,
+                    "DELETE FROM authority_role_inheritance
+                 WHERE boundary_key = {boundary_key}
                    AND role_id = {role_id}
                    AND inherited_role_id = {inherited_role_id}"
-            )
-            .statement()
-            .await?;
-            rebuild_role_closure(tx, &tenant_key).await?;
-            Ok(())
-        })
-        .await
+                )
+                .statement()
+                .await?;
+                rebuild_role_closure(tx, &boundary_key).await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn assign_role(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let tenant_key = tenant.0.revision_key();
-        let principal_key = principal.0.revision_key();
+        let boundary_key = tenant.key();
+        let principal_key = principal.id().key();
+        let principal_type = principal.entity_type();
         let role_id = role.get();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
+        self.authority.revisions().mutate(tenant, async |tx| {
+            require_identity(tx, tenant, principal, Eligibility::Principal).await?;
+            require_role(tx, &boundary_key, role).await?;
+            let eligible=db::query!(tx, "SELECT EXISTS (SELECT 1 FROM authority_roles r
+                WHERE r.boundary_key={boundary_key} AND r.id={role_id}
+                 AND (r.unrestricted OR EXISTS (SELECT 1 FROM authority_role_entity_types t
+                    WHERE t.boundary_key=r.boundary_key AND t.role_id=r.id AND t.entity_type={principal_type})))")
+                .scalar::<bool>().await?;
+            if eligible != Some(true) { return Err(abort_with(403,"Entity type is not eligible for this role")); }
             db::query!(
                 tx,
-                "INSERT INTO authority_principal_roles (tenant_key, principal_key, role_id)
-                 VALUES ({tenant_key}, {principal_key}, {role_id})
+                "INSERT INTO authority_principal_roles (boundary_key, principal_type, principal_key, role_id)
+                 VALUES ({boundary_key}, {principal_type}, {principal_key}, {role_id})
                  ON CONFLICT DO NOTHING"
             )
             .insert()
@@ -459,32 +545,37 @@ impl<R: Resource> RbacStore<R> {
 
     pub async fn revoke_role(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let tenant_key = tenant.0.revision_key();
-        let principal_key = principal.0.revision_key();
+        let boundary_key = tenant.key();
+        let principal_key = principal.id().key();
+        let principal_type = principal.entity_type();
         let role_id = role.get();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            db::query!(
-                tx,
-                "DELETE FROM authority_principal_roles
-                 WHERE tenant_key = {tenant_key}
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_identity(tx, tenant, principal, Eligibility::Principal).await?;
+                require_role(tx, &boundary_key, role).await?;
+                db::query!(
+                    tx,
+                    "DELETE FROM authority_principal_roles
+                 WHERE boundary_key = {boundary_key}
+                   AND principal_type = {principal_type}
                    AND principal_key = {principal_key}
                    AND role_id = {role_id}"
-            )
-            .statement()
-            .await?;
-            Ok(())
-        })
-        .await
+                )
+                .statement()
+                .await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn grant_role_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
@@ -492,29 +583,31 @@ impl<R: Resource> RbacStore<R> {
             .catalog
             .key_for(ability)
             .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let resource_key = self.catalog.resource_key();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            let permission_id =
-                permission_id(tx, &tenant_key, resource_key, permission_key).await?;
-            let role_id = role.get();
-            db::query!(
-                tx,
-                "INSERT INTO authority_role_permissions (tenant_key, role_id, permission_id)
-                 VALUES ({tenant_key}, {role_id}, {permission_id})
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_role(tx, &boundary_key, role).await?;
+                let permission_id =
+                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
+                let role_id = role.get();
+                db::query!(
+                    tx,
+                    "INSERT INTO authority_role_permissions (boundary_key, role_id, permission_id)
+                 VALUES ({boundary_key}, {role_id}, {permission_id})
                  ON CONFLICT DO NOTHING"
-            )
-            .insert()
-            .await?;
-            Ok(())
-        })
-        .await
+                )
+                .insert()
+                .await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn revoke_role_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
+        tenant: AuthorizationBoundary,
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
@@ -522,31 +615,33 @@ impl<R: Resource> RbacStore<R> {
             .catalog
             .key_for(ability)
             .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let tenant_key = tenant.0.revision_key();
+        let boundary_key = tenant.key();
         let resource_key = self.catalog.resource_key();
-        RevisionStore::mutate(tenant, async |tx| {
-            require_role(tx, &tenant_key, role).await?;
-            let permission_id =
-                permission_id(tx, &tenant_key, resource_key, permission_key).await?;
-            let role_id = role.get();
-            db::query!(
-                tx,
-                "DELETE FROM authority_role_permissions
-                 WHERE tenant_key = {tenant_key}
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_role(tx, &boundary_key, role).await?;
+                let permission_id =
+                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
+                let role_id = role.get();
+                db::query!(
+                    tx,
+                    "DELETE FROM authority_role_permissions
+                 WHERE boundary_key = {boundary_key}
                    AND role_id = {role_id}
                    AND permission_id = {permission_id}"
-            )
-            .statement()
-            .await?;
-            Ok(())
-        })
-        .await
+                )
+                .statement()
+                .await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn grant_direct_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         ability: R::Ability,
     ) -> laravel::Result<()> {
         self.set_direct_permission(tenant, principal, ability, PermissionEffect::Allow)
@@ -555,8 +650,8 @@ impl<R: Resource> RbacStore<R> {
 
     pub async fn deny_direct_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         ability: R::Ability,
     ) -> laravel::Result<()> {
         self.set_direct_permission(tenant, principal, ability, PermissionEffect::Deny)
@@ -565,8 +660,8 @@ impl<R: Resource> RbacStore<R> {
 
     async fn set_direct_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         ability: R::Ability,
         effect: PermissionEffect,
     ) -> laravel::Result<()> {
@@ -574,22 +669,24 @@ impl<R: Resource> RbacStore<R> {
             .catalog
             .key_for(ability)
             .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let tenant_key = tenant.0.revision_key();
-        let principal_key = principal.0.revision_key();
+        let boundary_key = tenant.key();
+        let principal_key = principal.id().key();
+        let principal_type = principal.entity_type();
         let resource_key = self.catalog.resource_key();
         let effect: i16 = match effect {
             PermissionEffect::Allow => 1,
             PermissionEffect::Deny => 2,
         };
-        RevisionStore::mutate(tenant, async |tx| {
+        self.authority.revisions().mutate(tenant, async |tx| {
+            require_identity(tx, tenant, principal, Eligibility::Principal).await?;
             let permission_id =
-                permission_id(tx, &tenant_key, resource_key, permission_key).await?;
+                permission_id(tx, &boundary_key, resource_key, permission_key).await?;
             db::query!(
                 tx,
                 "INSERT INTO authority_principal_permissions
-                    (tenant_key, principal_key, permission_id, effect)
-                 VALUES ({tenant_key}, {principal_key}, {permission_id}, {effect})
-                 ON CONFLICT (tenant_key, principal_key, permission_id)
+                    (boundary_key, principal_type, principal_key, permission_id, effect)
+                 VALUES ({boundary_key}, {principal_type}, {principal_key}, {permission_id}, {effect})
+                 ON CONFLICT (boundary_key, principal_type, principal_key, permission_id)
                  DO UPDATE SET effect = EXCLUDED.effect"
             )
             .insert()
@@ -601,31 +698,36 @@ impl<R: Resource> RbacStore<R> {
 
     pub async fn revoke_direct_permission(
         &self,
-        tenant: TenantId<R::Tenant>,
-        principal: PrincipalId<R::Principal>,
+        tenant: AuthorizationBoundary,
+        principal: EntityIdentity,
         ability: R::Ability,
     ) -> laravel::Result<()> {
         let permission_key = self
             .catalog
             .key_for(ability)
             .ok_or_else(|| abort_with(422, "Ability has no registered permission key"))?;
-        let tenant_key = tenant.0.revision_key();
-        let principal_key = principal.0.revision_key();
+        let boundary_key = tenant.key();
+        let principal_key = principal.id().key();
+        let principal_type = principal.entity_type();
         let resource_key = self.catalog.resource_key();
-        RevisionStore::mutate(tenant, async |tx| {
-            let permission_id =
-                permission_id(tx, &tenant_key, resource_key, permission_key).await?;
-            db::query!(
-                tx,
-                "DELETE FROM authority_principal_permissions
-                 WHERE tenant_key = {tenant_key}
+        self.authority
+            .revisions()
+            .mutate(tenant, async |tx| {
+                require_identity(tx, tenant, principal, Eligibility::Principal).await?;
+                let permission_id =
+                    permission_id(tx, &boundary_key, resource_key, permission_key).await?;
+                db::query!(
+                    tx,
+                    "DELETE FROM authority_principal_permissions
+                 WHERE boundary_key = {boundary_key}
+                   AND principal_type = {principal_type}
                    AND principal_key = {principal_key}
                    AND permission_id = {permission_id}"
-            )
-            .statement()
-            .await?;
-            Ok(())
-        })
-        .await
+                )
+                .statement()
+                .await?;
+                Ok(())
+            })
+            .await
     }
 }

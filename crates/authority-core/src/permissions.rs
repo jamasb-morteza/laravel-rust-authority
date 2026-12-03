@@ -105,20 +105,7 @@ impl<R: Resource> Clone for PermissionCatalog<R> {
 }
 impl<R: Resource> PermissionCatalog<R> {
     pub fn new(entries: Vec<Permission<R>>) -> Result<Self, Error> {
-        if entries.len() > 256
-            || !valid_resource_key(R::AUTHORITY_KEY)
-            || (entries
-                .iter()
-                .any(|entry| entry.relation_key.is_some() || entry.grants)
-                && (R::AUTHORITY_KEY == "principal"
-                    || matches!(
-                        R::TABLE,
-                        "authority_permissions"
-                            | "authority_relationship_tuples"
-                            | "authority_relationship_closure"
-                            | "authority_resource_grants"
-                    )))
-        {
+        if entries.len() > 256 || !valid_resource_key(R::AUTHORITY_KEY) {
             return Err(Error::InvalidSchema);
         }
         for (index, entry) in entries.iter().enumerate() {
