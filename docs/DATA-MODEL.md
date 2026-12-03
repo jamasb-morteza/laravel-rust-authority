@@ -94,3 +94,17 @@ grants are permitted. Revocation is a one-way timestamp via GrantStore.
 Expired grants remain stored; retention/purge tooling is not implemented.
 No foreign keys into host domain resources or principals are possible with
 this generic model. Domain lifecycle cleanup is a host obligation.
+
+
+## Planned polymorphic identity migration (AUTH-B09)
+
+Current principal keys distinguish bigint/UUID but not model type; they
+must not be used to mix User and Contact with equal IDs. ADR 0009 requires
+tenant-scoped, registered entity identities, unique by tenant + stable
+entity type + canonical typed ID. Proposed registry uses internal identity
+IDs and composite tenant FKs; native resource IDs remain queryable. Role
+assignments, direct permissions, direct relationship subjects, grant
+recipients, future delegation provenance and cache identities must migrate
+together. Legacy entity type mapping must be explicitly supplied and
+validated by the host; never assume User. Forward migration only, with
+coordinated policy version/revision changes and rollback tests.

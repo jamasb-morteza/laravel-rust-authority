@@ -10,3 +10,18 @@ The initial native read wrapper exposes contains, count and bounded keyset ID
 pagination. Underlying builder is private; writer connection is selected.
 No field data or mutation API exposed. Trust still depends on the application's
 membership resolution, policy freshness, schema mapping and connection configuration.
+
+
+## Mandatory cross-model identity architecture (ADR 0009)
+
+All authorization models must support registered polymorphic principals:
+User, Contact, Employee, Team, Organization, ServiceAccount and future host
+entities. Tenant + stable entity type + typed ID defines identity. A model
+can be a role holder without being authenticated. Separate actor, effective
+principal, resource and userset; no implicit rights between entity types.
+RBAC role eligibility, ABAC ownership, ReBAC endpoints, GBAC recipients,
+delegation provenance, cache keys, audits and RLS use the same identity
+contract. Current code has a single principal namespace per resource;
+multi-entity use is not safe yet. AUTH-B09 is the next P0 prerequisite before
+delegation. The final schema/API must be audited and tested, not inferred
+from this design sketch.

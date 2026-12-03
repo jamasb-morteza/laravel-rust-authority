@@ -146,3 +146,16 @@ change (including enabling/disabling grants) requires a new policy version.
 The host validates actual domain ownership, membership, relation semantics
 and lifecycle. No issuer provenance, delegation, per-grant ABAC conditions,
 or automatic expiry cleanup yet.
+
+
+## Required polymorphic identity semantics (not implemented)
+
+All models use tenant + registered entity type + typed ID. Equal IDs of
+different model types are not the same principal. An entity's role does not
+imply that a different entity or its authenticated operator has that role.
+Any effective-principal switch requires explicit verified authority.
+ABAC ownership comparisons must match type and ID (or an explicit trusted
+single-type contract); direct permissions, ReBAC and GBAC must match the
+full identity. Role type eligibility must survive inheritance. Preserve
+mandatory tenant boundaries, explicit Deny and default deny. AUTH-B09 is
+a prerequisite for delegation. See ADR 0009 for migration and test gates.

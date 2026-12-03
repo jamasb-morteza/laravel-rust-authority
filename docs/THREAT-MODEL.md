@@ -39,3 +39,13 @@ precedence, statement-time validity, one-way revisioned revocation and no
 decision caching. Host administration checks and lifecycle cleanup are
 mandatory; database clock correctness is trusted. Delegation provenance,
 audit events, cleanup and scale tests remain outstanding.
+
+
+Polymorphic identity threats (AUTH-B09): equal-ID collisions across model
+types, alias reassignment, forged effective principal, implicit team-role
+inheritance, role eligibility bypass via parent roles, stale entity IDs,
+cache cross-type leakage, and incorrect legacy namespace mapping. Required
+mitigations are full typed tenant identity, stable registered aliases,
+verified actor/subject binding, explicit eligibility and graph semantics,
+revisioned lifecycle, versioned migration and cross-model tests. These
+mitigations are planned, not current implementation guarantees.

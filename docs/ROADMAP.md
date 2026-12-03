@@ -104,6 +104,31 @@ gates pass.
   role listing, grant-specific conditions, issuer provenance, delegation,
   separation of duties, audits, mutation revalidation, multi-process stress
   and benchmarks.
-- Next: AUTH-E08 delegation with bounded provenance, attenuation, temporal
-  constraints and parent revocation; define mutation revalidation contract
-  before exposing delegated administration.
+- Next (mandatory P0 prerequisite): AUTH-B09 polymorphic security identities
+  and cross-model migration. AUTH-E08 delegation is blocked until this
+  prerequisite passes its integration/security gates.
+
+## AUTH-B09 — Polymorphic security principals (P0)
+
+Architecture accepted; implementation pending. See ADR 0009. Applies to every
+authorization model, not just role assignment.
+
+| Task | Deliverable | Status |
+|---|---|---|
+| AUTH-B09.01 | Stable entity aliases, typed IDs and validated heterogeneous identity registry | Planned |
+| AUTH-B09.02 | Separate authenticated actor, effective principal and target; verified context and model adapters | Planned |
+| AUTH-B09.03 | Forward migration and explicit legacy namespace mapping; tenant-qualified entity references | Planned |
+| AUTH-B09.04 | RBAC polymorphic assignments, role type eligibility, inherited-role checks and direct permissions | Planned |
+| AUTH-B09.05 | ABAC typed subject attributes and type-safe ownership comparisons | Planned |
+| AUTH-B09.06 | ReBAC direct typed entities, usersets and typed graph endpoints | Planned |
+| AUTH-B09.07 | GBAC polymorphic grant recipients and typed resource targets | Planned |
+| AUTH-B09.08 | Full identity cache keys, revision/lifecycle invalidation, diagnostics and audit contracts | Planned |
+| AUTH-B09.09 | Cross-model collision, migration, tenant, eligibility, actor spoofing, SQL equivalence and compile-fail tests | Planned |
+
+Gate: no type-ID collision, no implicit authority from another model, no
+ambiguous legacy backfill, no insecure unqualified-ID fallback. Test both
+bigint and UUID entities against the same resource. Only after the gate,
+continue AUTH-E08 delegation (full actor/issuer/recipient identity,
+attenuation, temporal and parent revocation constraints), AUTH-E10 and
+remaining phases. Extend the identity contract to row/field/action/target/
+organizational scopes, RLS, audit and distributed cache.

@@ -75,3 +75,15 @@ or explicit Deny. Expired Deny may restore access via another Allow.
 Time is evaluated by PostgreSQL per statement; synchronize database time.
 No durable proof for a later mutation, automatic purge, provenance,
 delegation, independent security review or production-scale benchmark yet.
+
+
+## Polymorphic principal requirement (P0, not implemented)
+
+Do not mix entity types in the existing unqualified principal namespace:
+User(42) and Contact(42) could collide. AUTH-B09 requires registered stable
+entity types, validated ID kinds, complete identity equality, explicit
+actor/effective-principal verification, eligibility-aware role inheritance,
+and type-aware cache/audit/mutation paths. Authentication alone never
+authorizes assuming another entity. Legacy records need a verified
+namespace mapping; ambiguous migrations must fail closed. No delegation
+before cross-model identity integration/security tests pass. See ADR 0009.
