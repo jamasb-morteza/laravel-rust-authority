@@ -92,7 +92,7 @@ bounded recursive CTEs, detects corrupt cycles and rejects paths over depth
 16. A committed edge change invalidates all older versioned scopes through
 the existing tenant revision fence.
 
-Instance grants, delegation, expiration, separation of duties,
+Delegation, separation of duties,
 conditional roles, audit trails, RLS and distributed invalidation remain open.
 
 ## Initial ReBAC
@@ -117,4 +117,32 @@ both endpoints, allowed relation/type combinations and lifecycle changes.
 Do not reuse namespace/ID pairs without removing old tuples. This slice
 does not implement a declarative relationship schema or relation-specific
 Deny, unions/intersections of multiple relation keys, automatic cleanup,
-or expiring/delegated grants.
+or expiring/delegated relationship tuples.
+
+## Initial GBAC
+
+For an explicitly grant-enabled catalog ability, a grant is scoped to the
+tenant, provisioned permission, native resource ID and principal/userset.
+Direct usersets and transitive relationship implication membership are
+checked authoritatively in the resource SQL statement. A grant does not
+create a relationship tuple or confer grant-administration rights.
+
+An active Allow contributes one more OR path. An active Deny contributes
+to the explicit-deny disjunction, including against unrelated allow models
+on that same resource/ability. Other resource rows are unaffected. Multiple
+grants are independent; revoking one cannot revoke another.
+
+A grant is active iff revoked_at is NULL and starts_at <= statement_timestamp()
+and (expires_at IS NULL or expires_at > statement_timestamp()). Validity is
+half-open and uses the database clock, not the application or cache clock.
+An expired Deny no longer blocks another Allow path. Scope reuse observes
+time transitions on a subsequent SQL statement without a revision change.
+This is statement-snapshot behavior, not a durable mutation proof. Wall
+clock jumps can change temporal decisions; synchronize database time.
+
+Issuance/revocation are revisioned, trusted administrative mutations. Grant
+records are immutable except one-way soft revocation. Every semantic catalog
+change (including enabling/disabling grants) requires a new policy version.
+The host validates actual domain ownership, membership, relation semantics
+and lifecycle. No issuer provenance, delegation, per-grant ABAC conditions,
+or automatic expiry cleanup yet.

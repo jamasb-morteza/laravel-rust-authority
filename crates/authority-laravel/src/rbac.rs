@@ -175,7 +175,7 @@ async fn rebuild_role_closure(
     Ok(())
 }
 
-async fn permission_id(
+pub(crate) async fn permission_id(
     tx: &mut AnyTransaction<'_>,
     tenant_key: &str,
     resource_key: &str,

@@ -22,3 +22,7 @@
 
 - Initial ReBAC: explicit direct/userset tuples, bounded DAG implication
   closure, revisioned administration and native correlated SQL authorization.
+
+- Initial GBAC: resource-specific principal/userset Allow/Deny, independent
+  grant IDs, scheduled activation, statement-time expiry and revisioned
+  irreversible soft revocation in the shared authorization predicate.

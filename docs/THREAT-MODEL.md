@@ -30,3 +30,12 @@ revision-serialized mutations and atomic closure rebuilding. Actual domain
 existence, membership and relation semantics remain host responsibilities.
 Large-graph write amplification and graph capacity limits require further
 testing and design.
+
+GBAC threats include overbroad issuance, stale or foreign IDs, grant-specific
+Deny bypass, application-clock skew, stale decision caching, expiry-boundary
+errors, and resurrection of revoked grants. Mitigations: typed target IDs,
+tenant-qualified permission FK, native object correlation, explicit Deny
+precedence, statement-time validity, one-way revisioned revocation and no
+decision caching. Host administration checks and lifecycle cleanup are
+mandatory; database clock correctness is trusted. Delegation provenance,
+audit events, cleanup and scale tests remain outstanding.

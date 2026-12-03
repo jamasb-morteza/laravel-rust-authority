@@ -6,8 +6,7 @@ within the tenant. Native database schema must match trusted descriptors.
 The application continues to own users, tenant membership and business
 resources. The package now owns tenant-scoped roles, permission catalog
 entries, role assignments, role-permission links, direct principal
-permissions, and relationship tuples with derived closure. Resource grants,
-policy schemas and outbox remain planned. No duplicate domain tables required.
+permissions, and relationship tuples with derived closure. Resource grants are now also stored by the package. Policy schemas and outbox remain planned. No duplicate domain tables required.
 
 ## Implemented PostgreSQL migrations
 Migration 000001 creates authority_tenant_revisions (tenant_id BIGINT PRIMARY
@@ -67,7 +66,7 @@ and rejects cycles or paths exceeding 16 before commit.
 
 Permission checks join assigned roles to their transitive descendants through
 the closure table in a correlated EXISTS subquery. No recursive CTE is needed
-on the resource authorization hot path. Resource instance grants, delegation, expiry, separation of duties and audit history remain unimplemented. Upgrade requires migrations 000001 through 000004 in
+on the resource authorization hot path. Delegation, separation of duties and audit history remain unimplemented. Upgrade requires migrations 000001 through 000004 in
 order; migration 000004 backfills self-closure rows for existing roles.
 
 Migration 000005 adds authority_relationship_tuples (direct principal or
@@ -83,3 +82,15 @@ extend closure; removals rebuild it with cycle detection and bounded depth.
 There are no foreign keys into arbitrary host domain objects. Host code must
 validate object existence/tenant ownership and clean up tuples when deleting
 objects or principals. Closure tables assume package-managed writes.
+
+Migration 000006 creates authority_resource_grants with an identity GrantId,
+tenant-qualified permission foreign key, exactly one native resource ID
+(bigint or UUID), typed subject key and optional userset relation, Allow/Deny
+effect, finite starts_at, optional finite expires_at, created_at, and
+nullable revoked_at. The database enforces a positive time window. Partial
+indexes cover unrevoked native resource IDs by tenant, permission and effect.
+Grant identity is independent of subject/resource uniqueness; overlapping
+grants are permitted. Revocation is a one-way timestamp via GrantStore.
+Expired grants remain stored; retention/purge tooling is not implemented.
+No foreign keys into host domain resources or principals are possible with
+this generic model. Domain lifecycle cleanup is a host obligation.

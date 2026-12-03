@@ -59,7 +59,7 @@ impl<T: Identifier, P: Identifier> RelationshipSubject<T, P> {
     }
 }
 
-fn valid_key(value: &str) -> bool {
+pub(crate) fn valid_key(value: &str) -> bool {
     if value.is_empty() || value.len() > 63 {
         return false;
     }
@@ -70,7 +70,7 @@ fn valid_key(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn valid_relation(value: &str) -> bool {
+pub(crate) fn valid_relation(value: &str) -> bool {
     if value.is_empty() || value.len() > 63 {
         return false;
     }
@@ -81,7 +81,7 @@ fn valid_relation(value: &str) -> bool {
         })
 }
 
-fn id_parts(value: Value) -> laravel::Result<(Option<i64>, Option<Uuid>)> {
+pub(crate) fn id_parts(value: Value) -> laravel::Result<(Option<i64>, Option<Uuid>)> {
     match value {
         Value::Integer(value) => Ok((Some(value), None)),
         Value::Uuid(value) => Ok((None, Some(value))),

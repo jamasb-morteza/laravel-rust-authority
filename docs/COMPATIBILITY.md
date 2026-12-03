@@ -29,3 +29,9 @@ tested on PostgreSQL 18.7. RelationshipStore, ObjectRef and RelationshipSubject
 are exported by the Laravel facade. Permission::with_relation opts in;
 existing catalogs without a relation retain previous semantics. The
 complete policy version must change when relation mappings change.
+
+Migration 000006 adds resource-instance grants. GrantStore, GrantId and
+GrantTerms are facade exports. Permission::with_grants opts in; existing
+catalogs remain unchanged. Uses native Laravel Timestamp binds and a
+fixed db::raw! statement_timestamp() expression, not caller SQL. Enable or
+disable grants only with a coordinated policy version publication.

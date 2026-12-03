@@ -44,8 +44,8 @@ consistency and threat model documents. Bigint and UUID identifiers, typed
 static bigint/boolean/UUID fields, mandatory constraints and bounded set
 membership are supported. Initial tenant-scoped RBAC and direct permissions
 are now implemented, including bounded role hierarchy and initial ReBAC.
-Resource-instance grants, delegation, field authorization and distributed
-cache remain planned. This is
+Initial resource-instance grants (GBAC) and statement-time activation/expiry
+are supported. Delegation, field authorization and distributed cache remain planned. This is
 still experimental and has no production security claim.
 
 ## Typed policy example
@@ -220,3 +220,51 @@ store directly to untrusted clients. Object IDs and namespaces must be stable;
 revoke associated tuples before reuse or deletion. The package does not yet
 provide a relation-type registry, automatic domain lifecycle hooks, arbitrary
 relationship expressions, relationship-specific denies, or expiring grants.
+
+
+## Resource-instance grants (GBAC)
+
+Enable grants explicitly for an ability in the immutable permission catalog.
+Provision the catalog with RbacStore before issuing grants.
+
+```rust
+let catalog = PermissionCatalog::<File>::new(vec![
+    Permission::new(Ability::View, "files.view")
+        .with_relation("viewer")
+        .with_grants(),
+])?;
+let store = GrantStore::new(catalog.clone());
+let grant = store.issue(
+    tenant,
+    ResourceId::<File>::new(file_id),
+    Ability::View,
+    RelationshipSubject::principal(principal),
+    GrantTerms {
+        expires_at: Some(expires_at),
+        ..GrantTerms::allow()
+    },
+).await?;
+
+// Irreversible revocation of this grant, not every grant for this resource.
+store.revoke(tenant, grant).await?;
+```
+
+A grant binds one resource instance, ability and direct principal or userset.
+Userset membership is resolved live, including explicit ReBAC implication
+paths. Multiple distinct grants can coexist. An active object Deny overrides
+static, direct, role, relationship and grant Allow paths for that object.
+Static and global direct Deny override grant Allow. Mandatory constraints,
+required attributes and the tenant boundary still apply.
+
+Validity is half-open [starts_at, expires_at) against PostgreSQL
+statement_timestamp(); omitting starts_at means issuance time and omitting
+expires_at means no expiry. Future starts are supported. Expiring a Deny can
+restore another Allow path. No scheduler or cache invalidation is required
+for time transitions; no decisions or time values are cached. Database wall
+clock accuracy and statement snapshot semantics are required.
+
+GrantStore is a privileged API. The host must authorize issuance/revocation,
+verify target ownership/existence, principal membership and userset semantics,
+and prevent stale ID reuse. Grant IDs identify distinct immutable records
+with irreversible soft revocation. No delegation, issuer provenance,
+arbitrary per-grant conditions, audit trail or automatic cleanup yet.

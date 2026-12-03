@@ -36,7 +36,7 @@ gates pass.
 - AUTH-G02/G04/G05/G10: bounded local compiled-plan cache, authoritative tenant revision, transactional mutation and sequential stale-scope/revocation tests implemented; distributed cache/outbox, atomic locks, single-flight, multi-process tests and TTL remain planned.
 - AUTH-H01: experimental facade implemented, with core-only feature configuration.
 - AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
-- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC, direct permissions and bounded DAG role hierarchy, locked-resource denial, PostgreSQL revision fencing and transactional revocation. Initial opt-in ReBAC now participates in the same SQL predicate; GBAC, resource-instance grants, production security and mutation authorization are not implemented.
+- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC, direct permissions and bounded DAG role hierarchy, locked-resource denial, PostgreSQL revision fencing and transactional revocation. Initial opt-in ReBAC and GBAC now participate in the same SQL predicate; production security and mutation authorization are not implemented.
 
 ## Phase B / H04 progress (2026-12-03)
 - AUTH-B01/B02/B03: associated resource, tenant and principal IDs with native
@@ -88,9 +88,22 @@ gates pass.
 - AUTH-L02: live ReBAC tests exercise direct and multi-hop access, mixed
   IDs, missing attributes, static/direct deny, required constraints,
   tenant boundaries, revocation and revision fencing.
+- AUTH-E07 (partial): opt-in typed resource-instance Allow/Deny grants for
+  direct principals and direct/inherited usersets, native bigint/UUID SQL
+  correlation, independent grant identities and irreversible soft revocation.
+- AUTH-E09 (partial): half-open validity windows evaluated by PostgreSQL
+  statement time; scheduled activation and expiry require no scheduler or
+  plan-cache refresh. Revisioned explicit revocation. Expiry cleanup,
+  delegation-chain invalidation and operational lifecycle tooling remain open.
+- AUTH-L02: live PostgreSQL grant tests cover independent overlapping grants,
+  deny precedence across static/RBAC/direct/ReBAC paths, tenant isolation,
+  membership revocation, UUID targets and live time transitions in the same
+  cached scope.
 - Still open: declarative relation schema and typed edge constraints,
-  automatic domain lifecycle cleanup, richer relationship policy expressions,
-  role listing, resource-instance grants, delegation, expiration, separation
-  of duties, audits, mutation revalidation, multi-process stress and benchmarks.
-- Next: AUTH-E07 resource-instance grants, then expiration/revocation and
-  delegation; preserve shared predicate and explicit deny precedence.
+  automatic domain lifecycle cleanup, richer relationship expressions,
+  role listing, grant-specific conditions, issuer provenance, delegation,
+  separation of duties, audits, mutation revalidation, multi-process stress
+  and benchmarks.
+- Next: AUTH-E08 delegation with bounded provenance, attenuation, temporal
+  constraints and parent revocation; define mutation revalidation contract
+  before exposing delegated administration.

@@ -10,9 +10,11 @@ use laravel::db::{self, Builder, Condition, col, expr};
 use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
+mod grants;
 mod rbac;
 mod relationships;
 mod revision;
+pub use grants::{GrantId, GrantStore, GrantTerms};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{
     MAX_RELATIONSHIP_DEPTH, ObjectRef, RelationshipStore, RelationshipSubject,
@@ -124,6 +126,90 @@ fn relationship_condition(check: &PermissionCheck, relation_key: &str) -> Condit
     db::exists(direct) | db::exists(inherited)
 }
 
+fn grant_condition(check: &PermissionCheck) -> Condition {
+    let tenant = check.tenant_key.as_str();
+    let principal = check.principal_key.as_str();
+    let resource_id = format!("{}.{}", check.resource_table, check.resource_id_field);
+    let id_match = match check.resource_id_kind {
+        Kind::Integer => col("authority_resource_grants.object_id_bigint").eq(col(&resource_id)),
+        Kind::Uuid => col("authority_resource_grants.object_id_uuid").eq(col(&resource_id)),
+        Kind::Boolean => expr(false).into(),
+    };
+    let direct = col("authority_resource_grants.subject_type").eq("principal")
+        & col("authority_resource_grants.subject_key").eq(principal);
+    let principal_tuple = || {
+        db::table("authority_relationship_tuples")
+            .filter(col("authority_relationship_tuples.tenant_key").eq(tenant))
+            .filter(col("authority_relationship_tuples.subject_type").eq("principal"))
+            .filter(col("authority_relationship_tuples.subject_key").eq(principal))
+    };
+    let direct_userset = principal_tuple()
+        .filter(
+            col("authority_relationship_tuples.object_type")
+                .eq(col("authority_resource_grants.subject_type")),
+        )
+        .filter(
+            col("authority_relationship_tuples.object_key")
+                .eq(col("authority_resource_grants.subject_key")),
+        )
+        .filter(
+            col("authority_relationship_tuples.relation_key")
+                .eq(col("authority_resource_grants.subject_relation")),
+        );
+    let inherited = db::table("authority_relationship_closure")
+        .filter(col("authority_relationship_closure.tenant_key").eq(tenant))
+        .filter(
+            col("authority_relationship_closure.target_type")
+                .eq(col("authority_resource_grants.subject_type")),
+        )
+        .filter(
+            col("authority_relationship_closure.target_key")
+                .eq(col("authority_resource_grants.subject_key")),
+        )
+        .filter(
+            col("authority_relationship_closure.target_relation")
+                .eq(col("authority_resource_grants.subject_relation")),
+        )
+        .filter(db::exists(
+            principal_tuple()
+                .filter(
+                    col("authority_relationship_tuples.object_type")
+                        .eq(col("authority_relationship_closure.source_type")),
+                )
+                .filter(
+                    col("authority_relationship_tuples.object_key")
+                        .eq(col("authority_relationship_closure.source_key")),
+                )
+                .filter(
+                    col("authority_relationship_tuples.relation_key")
+                        .eq(col("authority_relationship_closure.source_relation")),
+                ),
+        ));
+    let effect = match check.effect {
+        PermissionEffect::Allow => 1_i16,
+        PermissionEffect::Deny => 2_i16,
+    };
+    db::exists(
+        db::table("authority_resource_grants")
+            .filter(col("authority_resource_grants.tenant_key").eq(tenant))
+            .filter(
+                col("authority_resource_grants.permission_id").eq(col("authority_permissions.id")),
+            )
+            .filter(id_match)
+            .filter(col("authority_resource_grants.effect").eq(effect))
+            .filter(col("authority_resource_grants.revoked_at").is_null())
+            .filter(
+                col("authority_resource_grants.starts_at").le(db::raw!("statement_timestamp()")),
+            )
+            .filter(
+                col("authority_resource_grants.expires_at").is_null()
+                    | col("authority_resource_grants.expires_at")
+                        .gt(db::raw!("statement_timestamp()")),
+            )
+            .filter(direct | db::exists(direct_userset) | db::exists(inherited)),
+    )
+}
+
 fn permission_condition(check: &PermissionCheck) -> Condition {
     let tenant_key = check.tenant_key.as_str();
     let principal_key = check.principal_key.as_str();
@@ -141,9 +227,14 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
         .filter(col("authority_permissions.resource_key").eq(resource_key))
         .filter(col("authority_permissions.permission_key").eq(permission_key));
     match check.effect {
-        PermissionEffect::Deny => db::exists(permission.filter(db::exists(
-            direct.filter(col("authority_principal_permissions.effect").eq(2_i16)),
-        ))),
+        PermissionEffect::Deny => {
+            let mut denied =
+                db::exists(direct.filter(col("authority_principal_permissions.effect").eq(2_i16)));
+            if check.grants {
+                denied |= grant_condition(check);
+            }
+            db::exists(permission.filter(denied))
+        }
         PermissionEffect::Allow => {
             let inherited_role = db::table("authority_role_closure")
                 .filter(
@@ -177,6 +268,9 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
             let mut allow_paths = db::exists(direct_allow) | db::exists(role);
             if let Some(relation_key) = check.relation_key {
                 allow_paths |= relationship_condition(check, relation_key);
+            }
+            if check.grants {
+                allow_paths |= grant_condition(check);
             }
             db::exists(permission.filter(allow_paths))
         }

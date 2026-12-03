@@ -42,6 +42,7 @@ pub struct Permission<R: Resource> {
     ability: R::Ability,
     key: &'static str,
     relation_key: Option<&'static str>,
+    grants: bool,
 }
 impl<R: Resource> Copy for Permission<R> {}
 impl<R: Resource> Clone for Permission<R> {
@@ -55,6 +56,7 @@ impl<R: Resource> Permission<R> {
             ability,
             key,
             relation_key: None,
+            grants: false,
         }
     }
 
@@ -63,6 +65,16 @@ impl<R: Resource> Permission<R> {
     pub const fn with_relation(mut self, relation_key: &'static str) -> Self {
         self.relation_key = Some(relation_key);
         self
+    }
+
+    /// Enable object-specific Allow/Deny grants for this ability.
+    pub const fn with_grants(mut self) -> Self {
+        self.grants = true;
+        self
+    }
+
+    pub const fn grants_enabled(&self) -> bool {
+        self.grants
     }
 
     pub fn relation_key(&self) -> Option<&'static str> {
@@ -95,13 +107,16 @@ impl<R: Resource> PermissionCatalog<R> {
     pub fn new(entries: Vec<Permission<R>>) -> Result<Self, Error> {
         if entries.len() > 256
             || !valid_resource_key(R::AUTHORITY_KEY)
-            || (entries.iter().any(|entry| entry.relation_key.is_some())
+            || (entries
+                .iter()
+                .any(|entry| entry.relation_key.is_some() || entry.grants)
                 && (R::AUTHORITY_KEY == "principal"
                     || matches!(
                         R::TABLE,
                         "authority_permissions"
                             | "authority_relationship_tuples"
                             | "authority_relationship_closure"
+                            | "authority_resource_grants"
                     )))
         {
             return Err(Error::InvalidSchema);
@@ -134,6 +149,11 @@ impl<R: Resource> PermissionCatalog<R> {
             .iter()
             .find(|entry| entry.ability == ability)
             .map(|entry| entry.key)
+    }
+    pub fn grants_for(&self, ability: R::Ability) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.ability == ability && entry.grants)
     }
     pub fn relation_for(&self, ability: R::Ability) -> Option<&'static str> {
         self.entries

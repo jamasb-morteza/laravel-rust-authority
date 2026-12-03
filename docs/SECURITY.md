@@ -43,7 +43,7 @@ traverse untrusted graphs at request time. Direct database writes that bypass
 RbacStore can still corrupt the graph; the bounded rebuild detects cycles and
 over-depth paths and fails the mutation closed.
 
-Declarative relationship schemas, resource-instance grants, delegation, expiry,
+Declarative relationship schemas, delegated grants, expiry cleanup,
 separation of duties, audit history, RLS, multi-process stress tests and
 independent security review remain outstanding. This implementation is not
 production ready.
@@ -61,3 +61,17 @@ they cannot validate arbitrary host object tables. Direct SQL writes bypass
 closure invariants and are unsupported. All implication edits serialize
 through the revision lock. Closure rebuild may be expensive for large
 tenants; no production graph capacity or performance claim is made.
+
+## GBAC trust and time
+
+GrantStore is a privileged host API, not an authorization endpoint. Typed
+resource IDs and tenant-bound usersets do not prove existence or ownership.
+Host checks must cover issuer authority, target ownership, recipient
+membership, allowed relation semantics and object lifecycle. Grant-enabled
+catalog mappings are part of the immutable policy version; do not disable
+grants without treating existing Deny records and policy publication as a
+security-sensitive change. Grant Allow never bypasses mandatory constraints
+or explicit Deny. Expired Deny may restore access via another Allow.
+Time is evaluated by PostgreSQL per statement; synchronize database time.
+No durable proof for a later mutation, automatic purge, provenance,
+delegation, independent security review or production-scale benchmark yet.

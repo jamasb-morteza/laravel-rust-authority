@@ -41,3 +41,9 @@ RelationshipStore for trusted tenant-scoped tuple grant/revoke. The
 ObjectRef::resource constructor brands the target by its resource namespace.
 The host remains responsible for authorization of relationship administration
 and object/principal validation.
+
+GBAC uses Permission::with_grants, GrantStore::issue/revoke and the same
+VersionedPolicy. Issue after verified host admin/ownership/membership checks.
+GrantTerms uses native laravel::time::Timestamp. The native builder adds
+correlated EXISTS for Allow and Deny, with a fixed statement_timestamp()
+expression. No request-derived SQL or cached time values.

@@ -1,7 +1,7 @@
 use authority_core::*;
 use authority_laravel::{
-    Authority, AuthorityServiceProvider, ObjectRef, RbacStore, RelationshipStore,
-    RelationshipSubject, RevisionStore, RoleId, VersionedPolicy, query,
+    Authority, AuthorityServiceProvider, GrantStore, GrantTerms, ObjectRef, RbacStore,
+    RelationshipStore, RelationshipSubject, RevisionStore, RoleId, VersionedPolicy, query,
 };
 use laravel::testing::MakesConsoleRequests;
 use laravel::{
@@ -217,6 +217,266 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     assert_eq!(bigint_revision, Some(2));
     Ok(())
 }
+async fn grant_equivalence() -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+    let conn = db::default_connection()?;
+    let tenant = TenantId(1_i64);
+    let other = TenantId(2_i64);
+    let actor = PrincipalId(971_i64);
+    let ctx = Context::from_verified_membership(tenant, actor);
+    let cat = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view")
+            .with_grants()
+            .with_relation("viewer"),
+    ])
+    .unwrap();
+    let store = GrantStore::new(cat.clone());
+    let rbac = RbacStore::new(cat.clone());
+    rbac.provision(tenant).await?;
+    let policy = VersionedPolicy::with_permissions(2, Ability::View, rules(), cat, 8)?;
+    let user = RelationshipSubject::principal(actor);
+    let file = ResourceId::<File>::new;
+    let disabled = GrantStore::new(
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap(),
+    );
+    assert!(
+        disabled
+            .issue(tenant, file(9), Ability::View, user, GrantTerms::allow())
+            .await
+            .is_err()
+    );
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    let allow = store
+        .issue(tenant, file(9), Ability::View, user, GrantTerms::allow())
+        .await?;
+    let second = store
+        .issue(tenant, file(9), Ability::View, user, GrantTerms::allow())
+        .await?;
+    for id in [2, 3, 5, 7] {
+        store
+            .issue(tenant, file(id), Ability::View, user, GrantTerms::allow())
+            .await?;
+    }
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    let denied = store
+        .issue(tenant, file(9), Ability::View, user, GrantTerms::deny())
+        .await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    assert!(store.revoke(other, denied).await.is_err());
+    store.revoke(tenant, denied).await?;
+    assert!(store.revoke(tenant, denied).await.is_err());
+    let old = policy.query(&ctx).await?;
+    store.revoke(tenant, allow).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    store.revoke(tenant, second).await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+
+    // Direct and inherited userset membership grants, including deny.
+    let rel = RelationshipStore::<File>::new();
+    let team = ObjectRef::new(tenant, "grant_team", 1_i64);
+    let group = ObjectRef::new(tenant, "grant_group", Uuid::from_u128(77));
+    let members = RelationshipSubject::userset(team, "member");
+    let group_members = RelationshipSubject::userset(group, "member");
+    rel.grant(tenant, user, "member", team).await?;
+    rel.grant(tenant, members, "member", group).await?;
+    let group_allow = store
+        .issue(
+            tenant,
+            file(9),
+            Ability::View,
+            group_members,
+            GrantTerms::allow(),
+        )
+        .await?;
+    let team_allow = store
+        .issue(tenant, file(1), Ability::View, members, GrantTerms::allow())
+        .await?;
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 9]
+    );
+    let group_deny = store
+        .issue(
+            tenant,
+            file(1),
+            Ability::View,
+            group_members,
+            GrantTerms::deny(),
+        )
+        .await?;
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![9]
+    );
+    store.revoke(tenant, group_deny).await?;
+    let stale = policy.query(&ctx).await?;
+    rel.revoke(tenant, members, "member", group).await?;
+    assert_eq!(stale.count().await?, 0);
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    store.revoke(tenant, group_allow).await?;
+    store.revoke(tenant, team_allow).await?;
+    let foreign =
+        RelationshipSubject::userset(ObjectRef::new(other, "grant_team", 1_i64), "member");
+    assert!(
+        store
+            .issue(tenant, file(9), Ability::View, foreign, GrantTerms::allow())
+            .await
+            .is_err()
+    );
+    // Resource Deny overrides RBAC, direct permission and ReBAC Allow
+    // without suppressing unrelated rows, and overrides static ownership.
+    let reader = rbac.create_role(tenant, "grant_test_reader").await?;
+    rbac.grant_role_permission(tenant, reader, Ability::View)
+        .await?;
+    rbac.assign_role(tenant, actor, reader).await?;
+    rbac.grant_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    rel.grant(tenant, user, "viewer", ObjectRef::resource(tenant, file(9)))
+        .await?;
+    let owner = PrincipalId(8_i64);
+    let owner_ctx = Context::from_verified_membership(tenant, owner);
+    let owner_deny = store
+        .issue(
+            tenant,
+            file(1),
+            Ability::View,
+            RelationshipSubject::principal(owner),
+            GrantTerms::deny(),
+        )
+        .await?;
+    assert!(!policy.query(&owner_ctx).await?.contains(file(1)).await?);
+    store.revoke(tenant, owner_deny).await?;
+    assert!(policy.query(&owner_ctx).await?.contains(file(1)).await?);
+    let combined_deny = store
+        .issue(tenant, file(9), Ability::View, user, GrantTerms::deny())
+        .await?;
+    let combined = policy.query(&ctx).await?;
+    assert!(!combined.contains(file(9)).await?);
+    assert!(combined.contains(file(1)).await?);
+    store.revoke(tenant, combined_deny).await?;
+    rbac.revoke_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    rbac.revoke_role(tenant, actor, reader).await?;
+    rel.revoke(tenant, user, "viewer", ObjectRef::resource(tenant, file(9)))
+        .await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    // Global direct Deny overrides an object-specific Allow.
+    let test_allow = store
+        .issue(tenant, file(9), Ability::View, user, GrantTerms::allow())
+        .await?;
+    rbac.deny_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    rbac.revoke_direct_permission(tenant, actor, Ability::View)
+        .await?;
+    store.revoke(tenant, test_allow).await?;
+
+    // Clock is evaluated per SQL statement, not bound when the plan is cached.
+    let permanent = store
+        .issue(tenant, file(1), Ability::View, user, GrantTerms::allow())
+        .await?;
+    let start: Timestamp = conn
+        .query("SELECT statement_timestamp() + interval '2 seconds'")
+        .scalar::<Timestamp>()
+        .await?
+        .unwrap();
+    let end: Timestamp = conn
+        .query("SELECT statement_timestamp() + interval '4 seconds'")
+        .scalar::<Timestamp>()
+        .await?
+        .unwrap();
+    let past: Timestamp = conn
+        .query("SELECT statement_timestamp() - interval '1 second'")
+        .scalar::<Timestamp>()
+        .await?
+        .unwrap();
+    assert!(
+        store
+            .issue(
+                tenant,
+                file(9),
+                Ability::View,
+                user,
+                GrantTerms {
+                    expires_at: Some(past),
+                    ..GrantTerms::allow()
+                }
+            )
+            .await
+            .is_err()
+    );
+    store
+        .issue(
+            tenant,
+            file(9),
+            Ability::View,
+            user,
+            GrantTerms {
+                starts_at: Some(start),
+                expires_at: Some(end),
+                ..GrantTerms::allow()
+            },
+        )
+        .await?;
+    store
+        .issue(
+            tenant,
+            file(1),
+            Ability::View,
+            user,
+            GrantTerms {
+                starts_at: Some(start),
+                expires_at: Some(end),
+                ..GrantTerms::deny()
+            },
+        )
+        .await?;
+    let timed = policy.query(&ctx).await?;
+    assert_eq!(timed.ids_after(None, 100).await?, vec![1]);
+    conn.query("SELECT pg_sleep(2.1)").statement().await?;
+    assert_eq!(timed.ids_after(None, 100).await?, vec![9]);
+    conn.query("SELECT pg_sleep(2)").statement().await?;
+    assert_eq!(timed.ids_after(None, 100).await?, vec![1]);
+    store.revoke(tenant, permanent).await?;
+    // UUID target + required constraints.
+    let ut = TenantId(Uuid::from_u128(1));
+    let up = PrincipalId(Uuid::from_u128(971));
+    let uc = Context::from_verified_membership(ut, up);
+    let cat = PermissionCatalog::<UuidDeal>::new(vec![
+        Permission::new(Ability::View, "deals.view").with_grants(),
+    ])
+    .unwrap();
+    RbacStore::new(cat.clone()).provision(ut).await?;
+    let u_store = GrantStore::new(cat.clone());
+    let u_policy = VersionedPolicy::with_permissions(1, Ability::View, uuid_rbac_rules(), cat, 8)?;
+    for id in [1, 10] {
+        u_store
+            .issue(
+                ut,
+                ResourceId::<UuidDeal>::new(Uuid::from_u128(id)),
+                Ability::View,
+                RelationshipSubject::principal(up),
+                GrantTerms::allow(),
+            )
+            .await?;
+    }
+    assert_eq!(
+        u_policy.query(&uc).await?.ids_after(None, 100).await?,
+        vec![Uuid::from_u128(10)]
+    );
+    Ok(())
+}
+
 async fn rebac_equivalence() -> laravel::Result<()> {
     let conn = db::default_connection()?;
     let tenant = TenantId(1_i64);
@@ -1006,6 +1266,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         uuid_equivalence().await?;
         rbac_equivalence().await?;
         rebac_equivalence().await?;
+        grant_equivalence().await?;
         Ok(())
     }).await
 }

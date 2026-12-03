@@ -54,3 +54,14 @@ rejection and concurrent opposite edges. UUID resource checks use native
 UUID column correlation. These checks are in the existing live integration
 test, not independent test binaries. Large graph, multi-process, and
 independent security review remain open.
+
+## GBAC integration
+
+The same live PostgreSQL fixture covers opt-in validation, independent
+overlapping grants, object-specific Allow/Deny, static/direct/RBAC/ReBAC
+deny precedence, group and inherited userset membership, cross-tenant
+rejection, stale scope revocation, UUID target correlation and mandatory
+constraints. Time tests use PostgreSQL timestamps and pg_sleep to exercise
+scheduled Allow and Deny activation, then expiry on the same query scope
+without a revision change. The fixture rejects expired issuance and repeated
+revocation. No large-scale grant benchmark or delegated-chain tests yet.
