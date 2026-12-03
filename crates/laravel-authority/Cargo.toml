@@ -1,0 +1,16 @@
+[package]
+name = "laravel-authority"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["laravel"]
+laravel = ["dep:authority-laravel"]
+
+[dependencies]
+authority-core.workspace = true
+authority-relational.workspace = true
+authority-laravel = { workspace = true, optional = true }

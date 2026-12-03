@@ -1,0 +1,171 @@
+//! Authoritative revision fencing and bounded immutable-plan caching.
+use crate::{AuthorizedQuery, query_on};
+use authority_core::{Context, Plan, Resource, Rule, TenantId, compile};
+use laravel::{
+    abort_with,
+    db::{self, AnyTransaction, col, values},
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+const TABLE: &str = "authority_tenant_revisions";
+
+#[derive(db::FromRow)]
+struct State {
+    policy_version: i64,
+    revision: i64,
+}
+
+/// Trusted host administration API. Authorize the administrative action before
+/// calling. All affected authorization state must be in the same transaction.
+pub struct RevisionStore;
+impl RevisionStore {
+    /// Explicit provisioning; never replaces an existing revision.
+    pub async fn initialize_tenant(tenant: TenantId, policy_version: i64) -> laravel::Result<()> {
+        if policy_version <= 0 {
+            return Err(abort_with(500, "Invalid policy version"));
+        }
+        db::table(TABLE)
+            .insert(values! {
+                tenant_id: tenant.0, policy_version: policy_version, revision: 0_i64
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Increment the authoritative tenant revision and execute the trusted
+    /// mutation in one native transaction. Failure rolls back both operations.
+    /// No external side effects or cross-connection writes inside the callback.
+    pub async fn mutate<T, F>(tenant: TenantId, change: F) -> laravel::Result<T>
+    where
+        F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
+    {
+        db::transaction(async move |tx| {
+            let affected = db::table(TABLE)
+                .filter(col("tenant_id").eq(tenant.0))
+                .increment("revision", 1_i64)
+                .await?;
+            if affected != 1 {
+                return Err(abort_with(503, "Authorization state unavailable"));
+            }
+            change(tx).await
+        })
+        .await
+    }
+
+    /// Publish a strictly newer static policy version. Rollbacks must publish
+    /// under a new version, not reuse an old version.
+    pub async fn publish(tenant: TenantId, version: i64) -> laravel::Result<()> {
+        if version <= 0 {
+            return Err(abort_with(500, "Invalid policy version"));
+        }
+        Self::mutate(tenant, async |_| {
+            let affected = db::table(TABLE)
+                .filter(col("tenant_id").eq(tenant.0) & col("policy_version").lt(version))
+                .update(values! { policy_version: version })
+                .await?;
+            if affected != 1 {
+                return Err(abort_with(409, "Policy version conflict"));
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    tenant: i64,
+    principal: i64,
+    revision: i64,
+}
+type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
+
+/// One immutable set of trusted static rules for a single resource and ability.
+/// Create per application and policy version; do not share across applications.
+/// The version identifies the complete static policy/schema release, never
+/// reuse it with changed rules. Cache only compiled predicates, never decisions.
+///
+/// Every returned query includes a database revision fence, even on a cache hit.
+/// Under READ COMMITTED, a later statement cannot use an old revision after a
+/// committed mutation. This is not a transaction-bound mutation proof.
+pub struct VersionedPolicy<R: Resource> {
+    version: i64,
+    ability: R::Ability,
+    rules: Vec<Rule<R>>,
+    capacity: usize,
+    cache: Mutex<Cache<R>>,
+}
+impl<R: Resource> VersionedPolicy<R> {
+    pub fn new(
+        version: i64,
+        ability: R::Ability,
+        rules: Vec<Rule<R>>,
+        capacity: usize,
+    ) -> laravel::Result<Self> {
+        if version <= 0 || !(1..=4096).contains(&capacity) {
+            return Err(abort_with(500, "Invalid authority cache configuration"));
+        }
+        Ok(Self {
+            version,
+            ability,
+            rules,
+            capacity,
+            cache: Mutex::new(VecDeque::new()),
+        })
+    }
+
+    pub async fn query(&self, context: &Context) -> laravel::Result<AuthorizedQuery<R>> {
+        let connection = db::default_connection()?;
+        let state = connection
+            .table(TABLE)
+            .filter(col("tenant_id").eq(context.tenant().0))
+            .use_write_connection()
+            .select(["policy_version", "revision"])
+            .first::<State>()
+            .await?
+            .filter(|s| s.policy_version == self.version && s.revision >= 0)
+            .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
+        let key = Key {
+            tenant: context.tenant().0,
+            principal: context.principal().0,
+            revision: state.revision,
+        };
+        let cached = self.cache.lock().ok().and_then(|cache| {
+            cache
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, p)| Arc::clone(p))
+        });
+        let plan = match cached {
+            Some(plan) => plan,
+            None => {
+                let plan = Arc::new(
+                    compile::<R>(context, self.ability, &self.rules)
+                        .map_err(|_| abort_with(500, "Invalid authorization policy"))?,
+                );
+                // A poisoned or unavailable local cache is a performance loss,
+                // never a reason to use an unchecked or stale plan.
+                if let Ok(mut cache) = self.cache.lock()
+                    && !cache.iter().any(|(k, _)| *k == key)
+                {
+                    if cache.len() >= self.capacity {
+                        cache.pop_front();
+                    }
+                    cache.push_back((key, Arc::clone(&plan)));
+                }
+                plan
+            }
+        };
+        let fence = db::exists(connection.table(TABLE).filter(
+            col("tenant_id").eq(key.tenant)
+                & col("policy_version").eq(self.version)
+                & col("revision").eq(key.revision),
+        ));
+        let mut query = query_on(&connection, &plan);
+        query.builder = query.builder.filter(fence);
+        Ok(query)
+    }
+}

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/authority-core", "crates/authority-relational", "crates/authority-laravel", "crates/laravel-authority"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+authority-core = { path = "crates/authority-core" }
+authority-relational = { path = "crates/authority-relational" }
+authority-laravel = { path = "crates/authority-laravel" }
+laravel = { package = "laravel-rust", version = "=0.1.5", default-features = false, features = ["database-postgres"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+[profile.test]
+debug = 0
+incremental = false

@@ -1,0 +1,37 @@
+# Roadmap
+
+Status: initial development; an implemented subset is not a completed phase.
+All items require security, equivalence, documentation and appropriate concurrency tests.
+
+| Phase | Stable IDs and scope | Acceptance gate |
+|---|---|---|
+| A | AUTH-A01 capability audit; AUTH-A02 Rust/dependencies; AUTH-A03 semantics; AUTH-A04 threats; AUTH-A05 workspace; AUTH-A06 API compatibility | Installed source and compiled APIs; ADRs and dependency audit |
+| B | AUTH-B01 IDs; AUTH-B02 context; AUTH-B03 resources/abilities; AUTH-B04 AST; AUTH-B05 validation; AUTH-B06 decisions; AUTH-B07 normalization; AUTH-B08 boundaries | Negative and compile-fail tests; missing/null behavior |
+| C | AUTH-C01 provider; AUTH-C02 config; AUTH-C03 container; AUTH-C04 policies; AUTH-C05 queries; AUTH-C06 migrations; AUTH-C07 test app | Native framework boot and real PostgreSQL integration |
+| D | AUTH-D01 compiler; AUTH-D02 checks; AUTH-D03 row filtering; AUTH-D04 composition; AUTH-D05 pagination/count; AUTH-D06 search/aggregates; AUTH-D07 batch; AUTH-D08 projections; AUTH-D09 equivalence | SQL and single checks match, no bypass |
+| E | AUTH-E01 RBAC; AUTH-E02 hierarchy; AUTH-E03 direct permissions; AUTH-E04 ABAC; AUTH-E05 ReBAC; AUTH-E06 inheritance; AUTH-E07 grants; AUTH-E08 delegation; AUTH-E09 expiration/revocation; AUTH-E10 separation of duties | Transactional state and bounded graph tests |
+| F | AUTH-F01 tenancy; AUTH-F02 objects; AUTH-F03 fields; AUTH-F04 dynamic schemas; AUTH-F05 organizational scopes; AUTH-F06 targets; AUTH-F07 mutation; AUTH-F08 transitions; AUTH-F09 proofs; AUTH-F10 administration | No cross-tenant/field leakage or escalation; transactional revalidation |
+| G | AUTH-G01 request memo; AUTH-G02 bounded local cache; AUTH-G03 distributed cache; AUTH-G04 revisions; AUTH-G05 outbox; AUTH-G06 locks; AUTH-G07 single-flight; AUTH-G08 processes; AUTH-G09 recovery; AUTH-G10 revocation | Authoritative revision checks; multi-process failure tests |
+| H | AUTH-H01 facade; AUTH-H02 extensions; AUTH-H03 derives; AUTH-H04 typed DSL; AUTH-H05 parser; AUTH-H06 diagnostics; AUTH-H07 commands; AUTH-H08 test helpers | Compile examples, malformed input denied |
+| I | AUTH-I01 inspector; AUTH-I02 explanation; AUTH-I03 simulation; AUTH-I04 versioning; AUTH-I05 impact; AUTH-I06 audit; AUTH-I07 events; AUTH-I08 queues/scheduler; AUTH-I09 metrics; AUTH-I10 optional UI | Privileged inspection; durable audit; privacy tests |
+| J | AUTH-J01 RLS feasibility; AUTH-J02 transaction context; AUTH-J03 policies; AUTH-J04 pool isolation; AUTH-J05 bypass auditing | Real PostgreSQL with non-owner role |
+| K | AUTH-K01 basic; AUTH-K02 SaaS; AUTH-K03 file manager; AUTH-K04 dynamic CRM; AUTH-K05 distributed | End-to-end reference applications |
+| L | AUTH-L01 unit; AUTH-L02 PostgreSQL; AUTH-L03 Redis; AUTH-L04 property; AUTH-L05 compile-fail; AUTH-L06 fuzz; AUTH-L07 stress; AUTH-L08 benchmarks; AUTH-L09 dependency review; AUTH-L10 independent review; AUTH-L11 docs; AUTH-L12 upgrades; AUTH-L13 release | Reproducible tests and independent review |
+
+First slice: typed resource and ability, trusted host context, allow/deny and tenant
+boundary, native policy/provider/query, real PostgreSQL equivalence, versioned cache
+and revocation. Initially implement restricted non-null boolean/integer expressions.
+No feature is production-ready until all applicable gates pass.
+
+
+## Current implementation evidence (2026-12-03)
+
+- AUTH-A03/A04/A05: initial semantics, threat model and workspace established; security review remains open.
+- AUTH-A01/A02/A06: 0.1.5 source audit and compiled API evidence for the initial subset; full capability and transitive license/security audit pending.
+- AUTH-B01/B02/B03/B04/B05/B06/B07/B08: restricted bigint/bool static-resource subset implemented and tested; generic IDs, richer attribute types, typed field DSL, complete decision diagnostics and dynamic schemas remain open.
+- AUTH-C01/C03/C04/C05/C06/C07: initial service provider, container, async policy, native query, migration and integration fixture implemented; complete configuration, model extensions, HTTP integration remain open.
+- AUTH-D01/D02/D03/D04/D05/D09: native SQL predicate lowering, resource checks, restricted ID scopes, counts/keyset pagination and basic in-memory/SQL equivalence verified. Arbitrary joins, projection, search, aggregates and batch execution remain planned.
+- AUTH-G02/G04/G05/G10: bounded local compiled-plan cache, authoritative tenant revision, transactional mutation and sequential stale-scope/revocation tests implemented; distributed cache/outbox, atomic locks, single-flight, multi-process tests and TTL remain planned.
+- AUTH-H01: experimental facade implemented, with core-only feature configuration.
+- AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
+- First vertical slice is restricted to static ABAC/ownership and locked-resource denial, PostgreSQL revision fencing and transactional ownership revocation. Full RBAC/ReBAC/GBAC, production security and mutation authorization are not implemented.
