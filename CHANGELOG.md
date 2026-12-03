@@ -53,3 +53,7 @@
   shared typed schema validation.
 - Immutable persistent dynamic release registry, exact backing contract,
   expected-version atomic publication, history and current writer load.
+
+- Typed before/after state transition constraints on protected updates,
+  proposed patch and actual stored-state checks, changed/unchanged and
+  composition with existing target, duty and audit transactions.

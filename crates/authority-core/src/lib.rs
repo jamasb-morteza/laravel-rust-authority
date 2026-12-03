@@ -8,6 +8,7 @@ mod identity;
 mod parser;
 mod permissions;
 mod security_identity;
+mod transition;
 mod typed;
 pub use dynamic::*;
 pub use identity::*;
@@ -15,6 +16,7 @@ pub use identity::*;
 pub use parser::*;
 pub use permissions::*;
 pub use security_identity::*;
+pub use transition::*;
 pub use typed::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

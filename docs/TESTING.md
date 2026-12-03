@@ -142,3 +142,17 @@ read equivalence, historical source, version publication, boundary
 isolation, contract mismatch, restart load, immutable history, expected
 version conflict, duplicate snapshot, concurrent publishers, restore and
 empty release. Dedicated fuzz and performance testing remain open.
+
+
+## Typed transition regression
+
+Core: before/after ordered comparison, conditional state pairs, no-op,
+changed/unchanged, missing/mismatched values including negation, schema
+and depth validation, compile-fail mixed resource/type operands.
+PostgreSQL: denied old state, invalid proposed state, owner preservation,
+explicit pre-policy Deny, missing resource and NULL attribute, trigger-
+rewritten invalid post-state, rollback, old-scope invalidation, tenant-local
+ID isolation, concurrent approvals, SoD history, transition audit, and
+Standalone UUID source with target assignment. All fixtures use disposable
+PostgreSQL. Independent review, nullable/cross-record semantics and large
+contention benchmarks remain open.

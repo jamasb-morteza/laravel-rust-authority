@@ -69,6 +69,7 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
     for (alias, id_kind) in [
         ("authority_test_files", IdKind::BigInt),
         ("authority_test_composite_files", IdKind::BigInt),
+        ("authority_test_workflow", IdKind::BigInt),
         ("authority_test_assignments", IdKind::BigInt),
         ("standalone_assignment", IdKind::Uuid),
         ("authority_test_custom_objects", IdKind::BigInt),
@@ -2613,6 +2614,273 @@ async fn mutation_and_scope_equivalence() -> laravel::Result<()> {
     Ok(())
 }
 
+struct WorkflowRecord;
+impl Resource for WorkflowRecord {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_workflow";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "status",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "amount",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+async fn workflow_transition_equivalence() -> laravel::Result<()> {
+    let conn = db::default_connection()?;
+    conn.query(
+        "CREATE TABLE authority_test_workflow(id BIGINT,tenant_id BIGINT,status TEXT,
+        amount BIGINT,owner_id BIGINT,locked BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,id))",
+    )
+    .statement()
+    .await?;
+    conn.query(
+        "INSERT INTO authority_test_workflow VALUES
+        (1,1,'draft',100,7,false),(1,2,'draft',200,7,false),
+        (2,1,'approved',100,7,false),(3,1,'draft',NULL,7,false),
+        (4,1,'draft',100,7,true),(5,1,'draft',100,8,false),
+        (6,1,'draft',100,7,false),(7,1,'draft',100,7,false),(8,1,'draft',100,7,false)",
+    )
+    .statement()
+    .await?;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let foreign_b = boundary(2_i64);
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let foreign = verified_context(foreign_b, principal(foreign_b, 7_i64)).await?;
+    let status = TypedField::<WorkflowRecord, &'static str>::new("status");
+    let amount = TypedField::<WorkflowRecord, i64>::new("amount");
+    let owner = TypedField::<WorkflowRecord, i64>::new("owner_id");
+    let locked = TypedField::<WorkflowRecord, bool>::new("locked");
+    let mutation = || {
+        MutationPolicy::new(
+            authority.policy(
+                2,
+                Ability::Update,
+                vec![
+                    Rule::allow(Ability::Update, owner.eq(7)),
+                    Rule::deny(Ability::Update, locked.eq(true)),
+                ],
+                8,
+            )?,
+            &["status", "amount", "owner_id"],
+            TypedExpr::always(),
+        )?
+        .with_transition(
+            TransitionConstraint::new(
+                status
+                    .before()
+                    .eq("draft")
+                    .and(status.after().eq("approved"))
+                    .and(amount.after().le_field(amount.before()))
+                    .and(owner.unchanged()),
+            )
+            .unwrap(),
+        )
+    };
+    let duties = authority.duties::<WorkflowRecord>()?;
+    let prepare_action = authority_laravel::DutyAction::new("prepare")?;
+    let approve_action = authority_laravel::DutyAction::new("approve")?;
+    duties.exclude(b, &prepare_action, &approve_action).await?;
+    let approve = mutation()?.with_duty(approve_action.clone());
+    let view = |version| {
+        authority.policy::<WorkflowRecord>(
+            version,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            8,
+        )
+    };
+    let read = FieldReadPolicy::new(
+        view(2)?,
+        status,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    let foreign_read = FieldReadPolicy::new(
+        view(1)?,
+        status,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    let read_amount = FieldReadPolicy::new(
+        view(2)?,
+        amount,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    let old = view(2)?.query(&ctx).await?;
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: &AuthorizationContext| Ok(true);
+    let patch = |v| MutationPatch::new().set(status, "approved")?.set(amount, v);
+    for id in [2, 3, 4, 5, 999] {
+        assert!(
+            approve
+                .update(&ctx, ResourceId::new(id), patch(90)?, verify)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        approve
+            .update(&ctx, ResourceId::new(1), patch(101)?, verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        approve
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set(status, "archived")?,
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        approve
+            .update(&ctx, ResourceId::new(1), patch(90)?.set(owner, 8)?, verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        approve
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set(amount, 90)?,
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert!(old.contains(ResourceId::new(1)).await?);
+    assert_eq!(
+        read.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some("draft".into()))
+    );
+    assert_eq!(
+        read_amount.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some(100))
+    );
+    approve
+        .update(&ctx, ResourceId::new(1), patch(90)?, verify)
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(
+        read.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some("approved".into()))
+    );
+    assert_eq!(
+        read_amount.read(&ctx, ResourceId::new(1)).await?,
+        Some(Some(90))
+    );
+    assert_eq!(
+        foreign_read.read(&foreign, ResourceId::new(1)).await?,
+        Some(Some("draft".into()))
+    );
+    assert!(
+        approve
+            .update(&ctx, ResourceId::new(1), patch(80)?, verify)
+            .await
+            .is_err()
+    );
+    // An allowed proposal is insufficient if a trigger changes the stored row.
+    conn.query("CREATE FUNCTION authority_test_rewrite_workflow() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.id=6 AND NEW.tenant_id=1 THEN NEW.amount=OLD.amount+1; END IF; RETURN NEW; END $$").statement().await?;
+    conn.query(
+        "CREATE TRIGGER authority_test_rewrite_workflow BEFORE UPDATE ON authority_test_workflow
+        FOR EACH ROW EXECUTE FUNCTION authority_test_rewrite_workflow()",
+    )
+    .statement()
+    .await?;
+    let old = view(2)?.query(&ctx).await?;
+    assert!(
+        approve
+            .update(&ctx, ResourceId::new(6), patch(90)?, verify)
+            .await
+            .is_err()
+    );
+    assert!(old.contains(ResourceId::new(6)).await?);
+    assert_eq!(
+        read.read(&ctx, ResourceId::new(6)).await?,
+        Some(Some("draft".into()))
+    );
+    assert_eq!(
+        read_amount.read(&ctx, ResourceId::new(6)).await?,
+        Some(Some(100))
+    );
+    // Two racing attempts from draft: precisely one may commit.
+    let (a, c) = tokio::join!(
+        approve.update(&ctx, ResourceId::new(7), patch(90)?, verify),
+        approve.update(&ctx, ResourceId::new(7), patch(80)?, verify)
+    );
+    assert_ne!(a.is_ok(), c.is_ok());
+    assert_eq!(
+        read_amount.read(&ctx, ResourceId::new(7)).await?,
+        Some(Some(if a.is_ok() { 90 } else { 80 }))
+    );
+    let prepare = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, owner.eq(7))],
+            4,
+        )?,
+        &["amount"],
+        TypedExpr::always(),
+    )?
+    .with_transition(TransitionConstraint::new(status.unchanged().and(amount.changed())).unwrap())?
+    .with_duty(prepare_action);
+    prepare
+        .update(
+            &ctx,
+            ResourceId::new(8),
+            MutationPatch::new().set(amount, 95)?,
+            verify,
+        )
+        .await?;
+    assert!(
+        approve
+            .update(&ctx, ResourceId::new(8), patch(90)?, verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        duties
+            .performed(b, ResourceId::new(1), ctx.actor(), &approve_action)
+            .await?
+    );
+    assert!(
+        !duties
+            .performed(b, ResourceId::new(6), ctx.actor(), &approve_action)
+            .await?
+    );
+    let events = authority.audit().events_after(b, 0, 500).await?;
+    assert!(events.iter().any(|e| e.action == "resource_transitioned"
+        && e.resource_type.as_deref() == Some(WorkflowRecord::AUTHORITY_KEY)));
+    Ok(())
+}
+
 struct CompositeFile;
 impl Resource for CompositeFile {
     type Ability = Ability;
@@ -4519,6 +4787,14 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
         )?,
         &["assignee_type", "assignee_bigint", "assignee_uuid"],
         TypedExpr::always(),
+    )?
+    .with_transition(
+        TransitionConstraint::new(
+            TypedField::<StandaloneAssignment, i64>::new("assignee_bigint")
+                .changed()
+                .and(TypedField::<StandaloneAssignment, Uuid>::new("id").unchanged()),
+        )
+        .unwrap(),
     )?;
     let target = authority.policy::<StandaloneTeam>(
         1,
@@ -4547,6 +4823,14 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
     assert_eq!(
         read.query(&ctx).await?.ids_after(None, 100).await?,
         vec![id]
+    );
+    // No-op assignment still has the target permission, but fails the
+    // pair constraint requiring a genuine change.
+    assert!(
+        policy
+            .assign(&ctx, ResourceId::new(id), ResourceId::new(1), verify)
+            .await
+            .is_err()
     );
     let old = read.query(&ctx).await?;
     rel.revoke(b, RelationshipSubject::principal(actor), "member", team)
@@ -4907,6 +5191,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         Box::pin(mutation_and_scope_equivalence()).await?;
+        Box::pin(workflow_transition_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;
         Box::pin(dynamic_duties()).await?;
         #[cfg(feature="dynamic-policy")]

@@ -61,8 +61,11 @@ resource key per boundary, compatible native column types, trusted triggers
 and consistent lock ordering. Database time is authoritative. Grant validity
 is checked at the UPDATE statement, not guaranteed until commit time.
 
-The postcondition is not general before/after pair evaluation: it constrains
-the resulting row, with the old row constrained separately. This slice is not
-a reusable typestate proof, general transition system, or user-facing admin
-authorization. Cross-record predicates, delegated mutations and comprehensive
-concurrency/adversarial tests remain future gates. See ROADMAP.
+The ordinary postcondition is separate from before/after pair evaluation.
+MutationPolicy::with_transition now adds a mandatory validated typed pair
+constraint: read the locked source, check the exact proposed patch, then
+recheck the actual stored result with the original snapshot. It composes
+with existing postcondition, target authorization, SoD and audit. See
+STATE-TRANSITIONS.md. Transaction-branded proof types, nullable pair
+operands, cross-record predicates and general create/delete/bulk remain
+pending.

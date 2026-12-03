@@ -8,7 +8,8 @@ use crate::{
 };
 use authority_core::{
     Attribute, AuthorizationContext, EntityIdentity, Identifier, Kind, Resource, ResourceId, Rule,
-    SecurityId, TypedExpr, TypedField, TypedIdentityField, ValidatedPolicy, Value,
+    SecurityId, TransitionConstraint, TransitionSnapshot, TransitionValue, TypedExpr, TypedField,
+    TypedIdentityField, ValidatedPolicy, Value,
 };
 use laravel::{
     abort_with,
@@ -124,6 +125,7 @@ pub struct MutationPolicy<R: Resource> {
     after: ValidatedPolicy<R>,
     writable: BTreeSet<&'static str>,
     duty: Option<crate::DutyAction>,
+    transition: Option<TransitionConstraint<R>>,
 }
 
 impl<R: Resource> MutationPolicy<R> {
@@ -155,6 +157,7 @@ impl<R: Resource> MutationPolicy<R> {
             after,
             writable: fields,
             duty: None,
+            transition: None,
         })
     }
 
@@ -163,6 +166,16 @@ impl<R: Resource> MutationPolicy<R> {
     pub fn with_duty(mut self, action: crate::DutyAction) -> Self {
         self.duty = Some(action);
         self
+    }
+
+    /// Add a mandatory old/new pair constraint. A second constraint must
+    /// be explicitly composed with AND at construction, not replace the first.
+    pub fn with_transition(mut self, constraint: TransitionConstraint<R>) -> laravel::Result<Self> {
+        if self.transition.is_some() {
+            return Err(abort_with(422, "Transition constraint already configured"));
+        }
+        self.transition = Some(constraint);
+        Ok(self)
     }
 
     /// Verify current host actor/membership inside the same root transaction,
@@ -216,6 +229,8 @@ impl<R: Resource> MutationPolicy<R> {
         let version = self.before.version();
         let audit_action = if target.is_some() {
             "resource_assigned"
+        } else if self.transition.is_some() {
+            "resource_transitioned"
         } else {
             "resource_updated"
         };
@@ -259,6 +274,28 @@ impl<R: Resource> MutationPolicy<R> {
                         }
                     }
 
+                    // Read only the required fields, AFTER the source lock
+                    // and any target lock wait. Do not trust client old state.
+                    let old_snapshot = if let Some(constraint) = &self.transition {
+                        let sql = authorized
+                            .clone()
+                            .select(
+                                constraint
+                                    .required_fields()
+                                    .map(|(name, _)| name)
+                                    .collect::<Vec<_>>(),
+                            )
+                            .to_sql()?;
+                        let before_snapshot = read_snapshot(tx, &sql, constraint).await?;
+                        let proposed = proposed_snapshot(&before_snapshot, &patch, constraint)?;
+                        if !constraint.allows(&before_snapshot, &proposed) {
+                            return Err(abort_with(403, "Proposed state transition denied"));
+                        }
+                        Some(before_snapshot)
+                    } else {
+                        None
+                    };
+
                     // Re-evaluate every permission including grant statement-time expiry
                     // after any lock wait, in the same statement that changes the row.
                     // In shared-database tenancy, a domain ID need only be unique
@@ -278,9 +315,21 @@ impl<R: Resource> MutationPolicy<R> {
                         .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
                         .filter(lower(&connection, after.predicate()) & fence)
                         .filter(target.as_ref().map(|guard| guard.expected.clone()))
-                        .select([R::ID_FIELD])
+                        .select(if let Some(constraint) = &self.transition {
+                            constraint
+                                .required_fields()
+                                .map(|(name, _)| name)
+                                .collect::<Vec<_>>()
+                        } else {
+                            vec![R::ID_FIELD]
+                        })
                         .to_sql()?;
-                    if execute_select(tx, &post_sql).await?.len() != 1 {
+                    if let (Some(constraint), Some(old)) = (&self.transition, &old_snapshot) {
+                        let stored = read_snapshot(tx, &post_sql, constraint).await?;
+                        if !constraint.allows(old, &stored) {
+                            return Err(abort_with(403, "Stored state transition denied"));
+                        }
+                    } else if execute_select(tx, &post_sql).await?.len() != 1 {
                         return Err(abort_with(403, "Mutation postcondition rejected"));
                     }
                     if let Some(target) = &target {
@@ -298,6 +347,61 @@ impl<R: Resource> MutationPolicy<R> {
             )
             .await
     }
+}
+
+// Keep snapshot materialization inside the transaction. Only the exact
+// validated native column list is selected; callers receive no row values.
+async fn read_snapshot<R: Resource>(
+    tx: &mut AnyTransaction<'_>,
+    sql: &db::Sql,
+    constraint: &TransitionConstraint<R>,
+) -> laravel::Result<TransitionSnapshot> {
+    let rows = execute_select(tx, sql).await?;
+    if rows.len() != 1 {
+        return Err(abort_with(403, "Transition state unavailable"));
+    }
+    let row = &rows[0];
+    let mut snapshot = TransitionSnapshot::new();
+    for (name, kind) in constraint.required_fields() {
+        let value = match kind {
+            Kind::Integer => row.try_get::<i64>(name).map(TransitionValue::Integer),
+            Kind::Boolean => row.try_get::<bool>(name).map(TransitionValue::Boolean),
+            Kind::Uuid => row
+                .try_get::<authority_core::Uuid>(name)
+                .map(TransitionValue::Uuid),
+            Kind::Text => row.try_get::<String>(name).map(TransitionValue::Text),
+        }
+        .map_err(|_| abort_with(403, "Missing or invalid transition attribute"))?;
+        snapshot.insert(name, value);
+    }
+    Ok(snapshot)
+}
+
+fn proposed_snapshot<R: Resource>(
+    old: &TransitionSnapshot,
+    patch: &MutationPatch<R>,
+    constraint: &TransitionConstraint<R>,
+) -> laravel::Result<TransitionSnapshot> {
+    let mut proposed = old.clone();
+    for (name, kind) in constraint.required_fields() {
+        let Some(value) = patch.values.get(name) else {
+            continue;
+        };
+        let value = match (kind, value) {
+            (Kind::Integer, db::Value::BigInteger(Some(v))) => TransitionValue::Integer(*v),
+            (Kind::Boolean, db::Value::Boolean(Some(v))) => TransitionValue::Boolean(*v),
+            (Kind::Uuid, db::Value::Uuid(Some(v))) => TransitionValue::Uuid(*v),
+            (Kind::Text, db::Value::Text(Some(v))) => TransitionValue::Text(v.to_string()),
+            _ => {
+                return Err(abort_with(
+                    403,
+                    "Missing or invalid proposed transition attribute",
+                ));
+            }
+        };
+        proposed.insert(name, value);
+    }
+    Ok(proposed)
 }
 
 // Internal guard assembled exclusively from the validated destination

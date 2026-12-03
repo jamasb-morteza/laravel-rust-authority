@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, general transitions/typestate, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, advanced cross-record/nullable transitions and typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -269,3 +269,20 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   schema evolution/migration remain pending.
 - See DYNAMIC-SCHEMAS.md and ADR 0017. Next: advanced state transitions
   (AUTH-F08), then dynamic object-specific permission and field policies.
+
+## Typed state transitions (2026-12-04)
+
+- AUTH-F08: typed before()/after() scalar operands, changed()/unchanged(),
+  boolean composition and ordered integer comparison in a mandatory
+  validated pair constraint. Same root mutation transaction, row lock,
+  authoritative before policy and existing postcondition; proposed patch
+  and actual stored state both checked against locked original. Composes
+  with target assignments and Dynamic SoD. Failed checks roll back data,
+  audit, revision and duty history. Pure core simulation and compile-time
+  resource/value branding.
+- See STATE-TRANSITIONS.md and ADR 0018. Initial single-record native UPDATE
+  slice; nullable/heterogeneous identity comparisons, related-record
+  transitions, runtime transition definitions, protected creation/deletion,
+  merge/bulk and transaction-branded proofs remain pending.
+- Next: dynamic object-specific RBAC/ReBAC/GBAC (AUTH-F04), advanced field
+  authorization (AUTH-F03), authorized resource types (AUTH-F09).

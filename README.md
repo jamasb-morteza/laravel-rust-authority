@@ -208,6 +208,14 @@ Authority::dynamic_schemas(). History, release CAS, backing contract,
 revision fencing and audit use the authoritative PostgreSQL transaction.
 No parser dependency in the default build. See docs/DYNAMIC-SCHEMAS.md.
 
+## Typed state transitions
+
+Compose before()/after() field comparisons and changed()/unchanged() in a
+mandatory TransitionConstraint attached to MutationPolicy. The protected
+transaction evaluates the proposed patch and actual stored state against
+the locked original, preserving existing permissions, target checks, SoD,
+revision and audit. See docs/STATE-TRANSITIONS.md.
+
 ## Verification
 
 ~~~sh

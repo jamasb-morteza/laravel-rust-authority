@@ -129,6 +129,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(registry.from_verified_direct_actor(contact).is_err());
     let owner = TypedMorphField::<Document, i64>::new("owner_type", "owner_id");
     let locked = TypedField::<Document, bool>::new("locked");
+    let transition =
+        TransitionConstraint::new(locked.before().eq(false).and(locked.after().eq(true)))?;
+    let old = TransitionSnapshot::from([("locked", TransitionValue::Boolean(false))]);
+    let new = TransitionSnapshot::from([("locked", TransitionValue::Boolean(true))]);
+    assert!(transition.allows(&old, &new));
     let rules = vec![
         Rule::allow(Ability::View, owner.eq_principal()),
         Rule::deny(Ability::View, locked.eq(true)),
@@ -192,6 +197,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             TypedExpr::always(),
         )
         .map_err(|e| format!("{e:?}"))?;
+        let source = source
+            .with_transition(TransitionConstraint::new(locked.unchanged())?)
+            .map_err(|e| format!("{e:?}"))?;
         let target = authority
             .policy::<Team>(
                 1,

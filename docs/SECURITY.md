@@ -131,3 +131,12 @@ history cannot be rewritten by package operations. Current writer load
 compares exact backing contract and recompiles, and queries are bound
 to the exact boundary and release. Source and historical inspection are
 privileged host configuration; never put credentials in manifests.
+
+
+Typed transition constraints cannot create permission. Both proposed and
+stored state are checked against the locked source in the authoritative
+mutation transaction. Missing/NULL/invalid required attributes fail closed
+across all branches. No source state supplied by client or snapshot values
+exposed in audit. Host must route protected changes through correctly
+configured policies and preserve security invariants in direct SQL and
+deferred triggers. See STATE-TRANSITIONS.md.
