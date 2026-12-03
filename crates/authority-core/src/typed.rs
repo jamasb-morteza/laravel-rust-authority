@@ -275,6 +275,11 @@ impl<R: Resource> TypedExpr<R> {
     pub fn related(relation: &'static str) -> Self {
         Self::new(Expr::Related(relation))
     }
+    /// Match the exact trusted authentication method. For mandatory MFA
+    /// apply this with Rule::require; it does not verify credentials itself.
+    pub fn authenticated_with(method: crate::AuthenticationMethod) -> Self {
+        Self::new(Expr::AuthenticatedWith(method))
+    }
     pub fn always() -> Self {
         Self::new(Expr::Constant(true))
     }

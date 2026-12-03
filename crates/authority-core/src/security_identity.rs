@@ -17,6 +17,7 @@ pub enum IdentityError {
     MissingTenant,
     UnexpectedTenant,
     IneligibleEntity,
+    InvalidVerification,
 }
 
 impl std::fmt::Display for IdentityError {
@@ -269,13 +270,57 @@ impl EntityIdentity {
     }
 }
 
-/// Initial direct actor context. Effective principal and actor are separate
-/// fields, but intentionally equal until an explicit representation adapter
-/// and authorization contract exist. No unchecked impersonation API.
+/// Authentication method attested by the trusted host. This is not a
+/// credential, session token, or an implied ordering of assurance levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuthenticationMethod {
+    Password,
+    Mfa,
+    Federated,
+    Service,
+    Other,
+}
+
+/// Time-limited host verification bound to one identity lifecycle generation.
+/// An assertion from trusted adapter code, not cryptographic proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ContextVerification {
+    generation: i64,
+    valid_until_unix: i64,
+    method: AuthenticationMethod,
+}
+impl ContextVerification {
+    pub fn new(
+        generation: i64,
+        valid_until_unix: i64,
+        method: AuthenticationMethod,
+    ) -> Result<Self, IdentityError> {
+        if generation <= 0 || valid_until_unix <= 0 {
+            return Err(IdentityError::InvalidVerification);
+        }
+        Ok(Self {
+            generation,
+            valid_until_unix,
+            method,
+        })
+    }
+    pub const fn generation(self) -> i64 {
+        self.generation
+    }
+    pub const fn valid_until_unix(self) -> i64 {
+        self.valid_until_unix
+    }
+    pub const fn method(self) -> AuthenticationMethod {
+        self.method
+    }
+}
+
+/// Direct actor context with optional host verification evidence. Effective
+/// principal equals actor; represented identity needs a separate contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirectIdentityContext {
     actor: EntityIdentity,
-    principal: EntityIdentity,
+    verification: Option<ContextVerification>,
 }
 
 /// Current authorization context alias. The first implementation deliberately
@@ -288,10 +333,13 @@ impl DirectIdentityContext {
         self.actor
     }
     pub const fn principal(self) -> EntityIdentity {
-        self.principal
+        self.actor
     }
     pub const fn boundary(self) -> AuthorizationBoundary {
-        self.principal.boundary
+        self.actor.boundary
+    }
+    pub const fn verification(self) -> Option<ContextVerification> {
+        self.verification
     }
 }
 
@@ -380,8 +428,21 @@ impl IdentityRegistry {
         }
         Ok(DirectIdentityContext {
             actor,
-            principal: actor,
+            verification: None,
         })
+    }
+
+    /// Trusted adapter only: attach evidence after real host authentication,
+    /// membership and authoritative lifecycle verification. Pure core cannot
+    /// validate the external evidence; executable adapters must do so.
+    pub fn from_verified_session(
+        &self,
+        actor: EntityIdentity,
+        verification: ContextVerification,
+    ) -> Result<AuthorizationContext, IdentityError> {
+        let mut context = self.from_verified_direct_actor(actor)?;
+        context.verification = Some(verification);
+        Ok(context)
     }
 }
 

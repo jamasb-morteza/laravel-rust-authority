@@ -219,6 +219,13 @@ pub(crate) async fn issue_root<R: Resource>(
         ..
     } = terms;
     require_identity(tx, tenant, identity, position).await?;
+    let target_key = target.value().revision_key();
+    let retired=db::query!(tx,"SELECT EXISTS (SELECT 1 FROM authority_identity_lifecycle
+        WHERE boundary_key={boundary_key} AND entity_type={resource_key} AND entity_key={target_key} AND state=3)").scalar::<bool>().await?;
+    if retired != Some(false) {
+        return Err(abort_with(403, "Grant target retired"));
+    }
+
     if remaining_depth > 0 {
         if subject_relation.is_some() || effect != 1 || expires_at.is_none() {
             return Err(abort_with(
@@ -439,6 +446,11 @@ pub(crate) fn valid_delegation_chain() -> db::Condition {
                 SELECT 1 FROM authority_entity_types t
                 WHERE t.boundary_key=c.boundary_key AND t.entity_type=c.subject_type
                   AND t.id_kind=c.subject_id_kind AND t.actor AND t.principal AND t.delegator AND t.delegation_recipient
+              )
+              OR NOT EXISTS (
+                SELECT 1 FROM authority_identity_lifecycle l
+                WHERE l.boundary_key=c.boundary_key AND l.entity_type=c.subject_type
+                    AND l.entity_key=c.subject_key AND l.state=1
               )
               OR EXISTS (
                 SELECT 1 FROM authority_principal_permissions d

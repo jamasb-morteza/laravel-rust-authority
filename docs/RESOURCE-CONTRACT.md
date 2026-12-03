@@ -17,9 +17,12 @@ The host owns the actual connection topology and must not remap a storage
 alias to different data under the same authorization contract.
 
 AuthorizationContext currently represents direct actor == effective principal.
-Host verifies authentication, membership, existence and status before calling
-from_verified_direct_actor. A non-login entity may hold roles without becoming
-an actor. No unchecked impersonation or delegated acting API exists.
+The structural core context alone cannot execute native queries. Enroll eligible
+actors explicitly and issue short-lived verified contexts through
+Authority::identities().verify_context with host verification on the writer.
+Generation, state and expiry are checked at execution. A non-login entity may
+hold roles without becoming an actor. No unchecked impersonation or delegated
+acting API exists. See IDENTITY-LIFECYCLE.md.
 EntityIdentity includes boundary, alias and SecurityId (bigint or UUID);
 ModelId<M> brands the host model ID in Rust.
 

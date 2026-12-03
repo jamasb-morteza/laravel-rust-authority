@@ -87,3 +87,11 @@ organizational schema or tenant model imposed. Protected target assignment
 uses host-defined type/native ID slots. Audit envelopes may include the
 typed destination identity (target_type, target_key), independent of live
 domain rows.
+
+
+authority_identity_lifecycle stores native bigint/UUID instance ID, generated
+canonical key, state and generation, qualified by registered entity type and
+boundary. Actor enrollment is explicit; retirement is a permanent tombstone
+for any registered identity. Actor state changes and terminal retirement are
+audited with the same revision transaction. No credential or session secret
+is persisted. Non-login facts do not require actor enrollment.

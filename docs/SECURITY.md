@@ -110,3 +110,14 @@ with exact generated patch, row locks, post-state and live target checks.
 Host must keep general writable-field allowlists from bypassing assignment
 and maintain target existence/status and membership under the same consistency
 contract. Audit includes exact destination identity only, not host row values.
+
+
+Native authorization now requires host-verified context evidence and active
+actor generation, checked with PostgreSQL statement time on the writer.
+Structural core contexts cannot execute native queries. Generation rotation
+invalidates previously issued contexts, suspension disables acting and delegated
+descendants, retirement is terminal with fact cleanup and native resource
+fencing. Authentication method is a trusted host assertion, not credential
+verification; never construct evidence or choose method/actor from request
+claims. Host session/membership validity and revision discipline remain
+mandatory. See IDENTITY-LIFECYCLE.md.

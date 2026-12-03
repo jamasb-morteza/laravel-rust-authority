@@ -117,3 +117,15 @@ field projection, source/target/host verifier denial, inactive and
 foreign-tenant destinations, bigint/UUID target slot switching, target
 audit, same-release requirement and Standalone UUID source/actor.
 No independent review or large-graph benchmark claim.
+
+
+## Verified context and lifecycle regression
+
+Core: authentication method, mandatory MFA versus password, missing evidence
+including negation, invalid generation and unsupported delegation constraints.
+PostgreSQL: explicit verified enrollment, missing/denied verification, context
+expiry on cached and fresh scopes, generation rotation, stale mutation and
+static read, actor suspension/resumption, polymorphic and tenant identity
+isolation, delegated-ancestor suspension, deletion rollback and terminal
+retirement. Existing native fixtures issue verified contexts through the
+public lifecycle interface; fixture-only auto-bootstrap is not a host adapter.

@@ -162,6 +162,7 @@ impl RoleAdministration {
                     if current != Some(true) {
                         return Err(abort_with(503, "Administrative policy version unavailable"));
                     }
+                    crate::lifecycle::require_live_context(tx, context).await?;
                     let mode = current_mode(tx, boundary, actor, role).await?;
                     if !matches!(
                         mode,
@@ -173,6 +174,7 @@ impl RoleAdministration {
                         RoleAdminDecision::Verified if mode == Some(RoleAdminMode::Manage) => {}
                         RoleAdminDecision::ApprovedBy(approval) => {
                             self.authority.validate_context(&approval)?;
+                            crate::lifecycle::require_live_context(tx, &approval).await?;
                             let approver = approval.actor();
                             if approval.boundary() != boundary
                                 || approver == actor
@@ -186,6 +188,7 @@ impl RoleAdministration {
                         }
                         _ => return Err(abort_with(403, "Role administration denied")),
                     }
+                    crate::lifecycle::require_live_context(tx, context).await?;
                     change_role(tx, boundary, target, role, assign).await
                 },
             )

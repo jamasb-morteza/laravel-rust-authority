@@ -43,3 +43,8 @@
   FK/morph mapping, shared IR/SQL and revision fencing.
 - Transactional protected source/target assignment with exact polymorphic
   patch, separate destination policy, locks and typed audit attribution.
+
+- Verified native actor context with bounded expiry, authentication method
+  constraints, generation fencing and context-aware compiled-plan cache.
+- Explicit enrollment, rotation, acting suspension/resumption and terminal
+  retirement with shared transactional cleanup, audit and native resource fence.

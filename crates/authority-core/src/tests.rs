@@ -883,3 +883,72 @@ fn relationship_constraints_are_external_and_do_not_create_allow() {
     )]);
     assert!(invalid.is_err());
 }
+
+#[test]
+fn authentication_method_is_an_explicit_verified_context_constraint() {
+    let unverified = context();
+    let registry = IdentityRegistry::new(
+        BoundaryConfig::new(
+            "default_app",
+            "primary",
+            BoundaryMode::Tenant(IdKind::BigInt),
+        )
+        .unwrap(),
+        vec![EntityType {
+            alias: "user",
+            id_kind: IdKind::BigInt,
+            eligibility: EntityEligibility {
+                principal: true,
+                actor: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let method = |method| {
+        registry
+            .from_verified_session(
+                unverified.actor(),
+                ContextVerification::new(1, 2_000_000_000, method).unwrap(),
+            )
+            .unwrap()
+    };
+    let password = method(AuthenticationMethod::Password);
+    let mfa = method(AuthenticationMethod::Mfa);
+    let rules = vec![
+        Rule::<File>::allow(Ability::View, TypedExpr::always()),
+        Rule::require(
+            Ability::View,
+            TypedExpr::authenticated_with(AuthenticationMethod::Mfa),
+        ),
+    ];
+    assert!(compile(&unverified, Ability::View, &rules).is_err());
+    assert!(
+        !compile(&password, Ability::View, &rules)
+            .unwrap()
+            .check(&row(1, 7, false))
+            .allowed()
+    );
+    assert!(
+        compile(&mfa, Ability::View, &rules)
+            .unwrap()
+            .check(&row(1, 7, false))
+            .allowed()
+    );
+    let negated = vec![Rule::<File>::allow(
+        Ability::View,
+        !TypedExpr::authenticated_with(AuthenticationMethod::Mfa),
+    )];
+    assert!(compile(&unverified, Ability::View, &negated).is_err());
+    assert!(ContextVerification::new(0, 2_000_000_000, AuthenticationMethod::Mfa).is_err());
+    let catalog = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.view").with_delegation(),
+    ])
+    .unwrap();
+    assert!(
+        ValidatedPolicy::new(rules)
+            .unwrap()
+            .validate_delegation(Ability::View, &catalog)
+            .is_err()
+    );
+}

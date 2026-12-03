@@ -28,7 +28,7 @@ release; never reset a host database automatically.
 | Area | Verified subset | Remaining |
 |---|---|---|
 | A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
-| B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
+| B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host-verified time-limited actor context, lifecycle enrollment/rotation/suspension/retirement implemented; richer subject/context attributes and represented actors pending |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
@@ -45,13 +45,13 @@ release; never reset a host database automatically.
 | Task | Status |
 |---|---|
 | B09.01 | Registered type aliases and native ID kind, persisted type registry; passed |
-| B09.02 | Direct actor/effective principal context; host verifies authentication, existence, membership; represented principals pending |
+| B09.02 | Verified direct actor context with host verification, authentication method, generation and expiry; represented principals and broader contextual attributes pending |
 | B09.03 | Single initial boundary-qualified schema and references; fresh PostgreSQL installation passed |
 | B09.04 | Polymorphic role assignments/direct permissions, immutable type restrictions and inherited eligibility; passed |
 | B09.05 | Fixed type FK, conventional morph pair, heterogeneous native ID owner mapping; richer subject attributes pending |
 | B09.06 | Direct typed relationships/usersets and bounded graph closure; passed |
 | B09.07 | Polymorphic direct/userset grant recipients and native resource ID kind FK; passed |
-| B09.08 | Full context cache keys, revisioned transactional entity removal and durable change audit; distributed invalidation and host lifecycle proof pending |
+| B09.08 | Full verified context cache key, explicit actor lifecycle and revisioned terminal entity removal with audit; distributed invalidation and provider-specific lifecycle integration pending |
 | B09.09 | Same-ID model separation, mixed kinds, tenant isolation, eligibility, cache/revision, fresh installation and compile-fail tested; full cross-model stress and adversarial matrix pending |
 
 ## AUTH-B10 — Standalone and optional tenancy (P0)
@@ -229,3 +229,20 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - See ORGANIZATIONAL-AND-TARGET-SCOPES.md and ADR 0015. Next:
   AUTH-B02 advanced verified authorization context and host lifecycle,
   then persistent dynamic schema registry and parser.
+
+## Verified context and identity lifecycle (2026-12-04)
+
+- AUTH-B02: initial host-verified direct actor context with database-backed
+  generation, bounded statement-time expiry, exact authentication method
+  expression and fail-closed missing evidence. Native execution requires
+  verification; pure structural context is core-only. Full context/revision
+  plan cache key and authoritative writer checks.
+- AUTH-B09.02/B09.08: explicit actor enrollment, context invalidation,
+  suspension and verified resumption; terminal retirement integrated with
+  transactional cleanup, native resource fence, grant cascade and audit.
+  Suspended grant ancestors cannot authorize descendants. No automatic
+  actor provisioning, tenant fallback or identity reuse.
+- See IDENTITY-LIFECYCLE.md and ADR 0016 for trusted host contracts.
+  Rich contextual attributes, represented actors, per-session revocation,
+  provider-specific adapters and independent security/performance review
+  remain pending. Next: persistent dynamic schema registry and parser.

@@ -400,6 +400,7 @@ impl<R: Resource, T: Resource> TargetAssignmentPolicy<R, T> {
             .table(T::TABLE)
             .filter(col(T::ID_FIELD).eq(value_expr(target_id.value().as_value())))
             .filter(lower(&connection, plan.predicate()))
+            .filter(crate::lifecycle::resource_fence::<T>(&connection, boundary))
             .select([T::ID_FIELD]);
         let guard = TargetGuard {
             identity,

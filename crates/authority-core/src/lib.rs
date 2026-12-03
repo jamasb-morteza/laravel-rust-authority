@@ -99,6 +99,8 @@ impl Compare {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Constant(bool),
+    /// Exact host-attested authentication method, never a credential.
+    AuthenticatedWith(AuthenticationMethod),
     /// Effective direct or inherited relationship to the current resource.
     Related(&'static str),
     /// Correlate a relationship to a declared native organizational FK.
@@ -483,6 +485,7 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
         R::TABLE,
         "authority_boundaries"
             | "authority_entity_types"
+            | "authority_identity_lifecycle"
             | "authority_roles"
             | "authority_permissions"
             | "authority_role_permissions"
@@ -567,7 +570,7 @@ fn validate_expr<R: Resource>(
         Ok(())
     };
     match e {
-        Expr::Constant(_) => Ok(()),
+        Expr::Constant(_) | Expr::AuthenticatedWith(_) => Ok(()),
         Expr::Related(relation) if permissions::valid_relation_key(relation) => Ok(()),
         Expr::Related(_) => Err(Error::InvalidExpression),
         Expr::RelatedTo {
@@ -824,7 +827,8 @@ fn principal_sensitive(expr: &Expr) -> bool {
         Expr::Eq(_, operand)
         | Expr::Compare(_, _, operand)
         | Expr::TypedCompare(_, _, _, operand) => matches!(operand, Operand::PrincipalOf(..)),
-        Expr::MorphPrincipal { .. }
+        Expr::AuthenticatedWith(_)
+        | Expr::MorphPrincipal { .. }
         | Expr::IdentityPrincipal { .. }
         | Expr::Related(_)
         | Expr::RelatedTo { .. } => true,
@@ -871,6 +875,7 @@ fn bind_rules<R: Resource>(
             &mut required,
             context.principal,
             context.tenant,
+            context.context.verification(),
         );
         match r.effect {
             Effect::Allow => allows.push(p),
@@ -936,8 +941,9 @@ fn validate_identity_context<R: Resource>(
     rules: &[Rule<R>],
     ctx: &DirectIdentityContext,
 ) -> Result<(), Error> {
-    fn walk(expr: &Expr, boundary: AuthorizationBoundary) -> Result<(), Error> {
+    fn walk(expr: &Expr, boundary: AuthorizationBoundary, verified: bool) -> Result<(), Error> {
         match expr {
+            Expr::AuthenticatedWith(_) if !verified => Err(Error::InvalidExpression),
             Expr::IdentityEquals { identity, .. } if identity.boundary() != boundary => {
                 Err(Error::BoundaryMismatch)
             }
@@ -950,16 +956,16 @@ fn validate_identity_context<R: Resource>(
             }
             Expr::All(children) | Expr::Any(children) => {
                 for child in children {
-                    walk(child, boundary)?;
+                    walk(child, boundary, verified)?;
                 }
                 Ok(())
             }
-            Expr::Not(child) => walk(child, boundary),
+            Expr::Not(child) => walk(child, boundary, verified),
             _ => Ok(()),
         }
     }
     for rule in rules {
-        walk(&rule.when, ctx.boundary())?;
+        walk(&rule.when, ctx.boundary(), ctx.verification().is_some())?;
     }
     Ok(())
 }
@@ -997,6 +1003,7 @@ fn bind_expr<R: Resource>(
     required: &mut Schema,
     principal: EntityIdentity,
     tenant: Option<Value>,
+    verification: Option<ContextVerification>,
 ) -> Predicate {
     let bind_compare = |n: &'static str, op, operand: &Operand, required: &mut Schema| {
         if let Some(k) = schema.get(n) {
@@ -1025,6 +1032,9 @@ fn bind_expr<R: Resource>(
     };
     match e {
         Expr::Constant(v) => Predicate::Constant(*v),
+        Expr::AuthenticatedWith(method) => {
+            Predicate::Constant(verification.is_some_and(|v| v.method() == *method))
+        }
         Expr::Related(relation) => {
             Predicate::Relationship(RelationshipCheck::bind::<R>(principal, relation))
         }
@@ -1114,11 +1124,18 @@ fn bind_expr<R: Resource>(
         Expr::All(ps) | Expr::Any(ps) => {
             let children = ps
                 .iter()
-                .map(|p| bind_expr::<R>(p, schema, required, principal, tenant))
+                .map(|p| bind_expr::<R>(p, schema, required, principal, tenant, verification))
                 .collect();
             normalize_group(children, matches!(e, Expr::All(_)))
         }
-        Expr::Not(p) => negate(bind_expr::<R>(p, schema, required, principal, tenant)),
+        Expr::Not(p) => negate(bind_expr::<R>(
+            p,
+            schema,
+            required,
+            principal,
+            tenant,
+            verification,
+        )),
     }
 }
 

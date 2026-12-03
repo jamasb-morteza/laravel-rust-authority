@@ -24,3 +24,10 @@ version for changed rules. Host ensures connection and storage alias stability.
 Request memo, distributed cache, durable outbox, native atomic locks,
 single-flight, multi-process and failure/stress gates are pending. No TTL or
 cache invalidation promise replaces an authoritative database fence.
+
+
+Verified context evidence (generation, expiry, authentication method) belongs
+to the immutable plan cache key alongside actor/boundary and revision.
+Each executed native query independently checks current actor state and
+generation and statement-time expiry. Old contexts remain invalid after
+resumption, even with a fresh policy binding. No asynchronous dependency.

@@ -152,6 +152,7 @@ impl RevisionStore {
         let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
         self.mutate_recorded(boundary,AuditMeta { action:"entity_removed",actor:None,resource:Some((entity_type,entity_key.clone())) },async |tx| {
             require_identity(tx,boundary,identity,Eligibility::Any).await?;
+            crate::lifecycle::retire(tx,identity).await?;
             db::query!(tx,"DELETE FROM authority_role_administrators WHERE boundary_key={boundary_key}
                 AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
             db::query!(tx,"DELETE FROM authority_principal_roles WHERE boundary_key={boundary_key}
@@ -213,8 +214,7 @@ impl RevisionStore {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
-    actor: EntityIdentity,
-    principal: EntityIdentity,
+    context: AuthorizationContext,
     revision: i64,
 }
 type Cache<R> = VecDeque<(Key, Arc<Plan<R>>)>;
@@ -329,21 +329,9 @@ impl<R: Resource> VersionedPolicy<R> {
                 & col("policy_version").eq(self.version)
                 & col("revision").eq(revision),
         ));
-        let actor = context.actor();
-        let kind = match actor.id().kind() {
-            IdKind::BigInt => 1_i16,
-            IdKind::Uuid => 2_i16,
-        };
-        let actor_fence = db::exists(
-            connection
-                .table("authority_entity_types")
-                .filter(col("boundary_key").eq(context.boundary().key()))
-                .filter(col("entity_type").eq(actor.entity_type()))
-                .filter(col("id_kind").eq(kind))
-                .filter(col("actor").eq(true))
-                .filter(col("principal").eq(true)),
-        );
-        fence & actor_fence
+        fence
+            & crate::lifecycle::context_fence(connection, context)
+            & crate::lifecycle::resource_fence::<R>(connection, context.boundary())
     }
 
     pub async fn query(
@@ -362,8 +350,7 @@ impl<R: Resource> VersionedPolicy<R> {
             .filter(|s| s.policy_version == self.version && s.revision >= 0)
             .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
         let key = Key {
-            actor: context.actor(),
-            principal: context.principal(),
+            context: *context,
             revision: state.revision,
         };
         let cached = self.cache.lock().ok().and_then(|cache| {
@@ -463,6 +450,7 @@ pub(crate) async fn require_identity(
     let recipient = matches!(position, Eligibility::DelegationRecipient);
     let node = matches!(position, Eligibility::RelationshipNode);
     let object = matches!(position, Eligibility::Object);
+    let entity_key = identity.id().key();
     let allowed = db::query!(
         tx,
         "SELECT EXISTS (SELECT 1 FROM authority_entity_types
@@ -472,7 +460,10 @@ pub(crate) async fn require_identity(
         AND (NOT {delegator} OR delegator)
         AND (NOT {recipient} OR delegation_recipient)
         AND (NOT {node} OR relationship_node)
-        AND (NOT {object} OR resource OR relationship_node))"
+        AND (NOT {object} OR resource OR relationship_node)
+        AND NOT EXISTS (SELECT 1 FROM authority_identity_lifecycle l
+            WHERE l.boundary_key={boundary_key} AND l.entity_type={entity_type}
+              AND l.entity_key={entity_key} AND l.state=3))"
     )
     .scalar::<bool>()
     .await?;

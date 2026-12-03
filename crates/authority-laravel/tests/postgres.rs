@@ -114,11 +114,31 @@ fn resource<R: Resource>(b: AuthorizationBoundary, id: ResourceId<R>) -> EntityI
         SecurityId::from_identifier(id.value()).unwrap(),
     )
 }
-fn verified_context(b: AuthorizationBoundary, identity: EntityIdentity) -> AuthorizationContext {
+async fn fixture_context(
+    authority: &Authority,
+    identity: EntityIdentity,
+) -> laravel::Result<AuthorizationContext> {
+    let store = authority.identities();
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: EntityIdentity| Ok(true);
+    // Disposable fixture only: explicit bootstrap of newly encountered
+    // actors. Never use this helper as a production authentication adapter.
+    if let Ok(context) = store
+        .verify_context(identity, AuthenticationMethod::Mfa, 900, verify)
+        .await
+    {
+        return Ok(context);
+    }
+    store.enroll_actor(identity, verify).await?;
+    store
+        .verify_context(identity, AuthenticationMethod::Mfa, 900, verify)
+        .await
+}
+async fn verified_context(
+    b: AuthorizationBoundary,
+    identity: EntityIdentity,
+) -> laravel::Result<AuthorizationContext> {
     assert_eq!(b, identity.boundary());
-    fixture_registry(b)
-        .from_verified_direct_actor(identity)
-        .unwrap()
+    fixture_context(&authority_for(b), identity).await
 }
 fn authority_for(b: AuthorizationBoundary) -> Authority {
     Authority::new(fixture_registry(b), "authority_test").unwrap()
@@ -312,9 +332,8 @@ async fn standalone_identity_equivalence() -> laravel::Result<()> {
     let actor = registry
         .resolve(boundary, "user", 42_i64.into())
         .map_err(|_| laravel::abort_with(500, "Invalid actor identity"))?;
-    let context = registry
-        .from_verified_direct_actor(actor)
-        .map_err(|_| laravel::abort_with(500, "Invalid verified actor context"))?;
+    authority.revisions().initialize(boundary, 1).await?;
+    let context = fixture_context(&authority, actor).await?;
 
     let policy = ValidatedPolicy::new(vec![
         Rule::allow(Ability::View, DOCUMENT_OWNER.eq_principal()),
@@ -335,9 +354,7 @@ async fn standalone_identity_equivalence() -> laravel::Result<()> {
     let service_actor = registry
         .resolve(boundary, "service_account", Uuid::from_u128(42).into())
         .map_err(|_| laravel::abort_with(500, "Invalid UUID actor identity"))?;
-    let service_context = registry
-        .from_verified_direct_actor(service_actor)
-        .map_err(|_| laravel::abort_with(500, "Invalid UUID actor context"))?;
+    let service_context = fixture_context(&authority, service_actor).await?;
     let service_plan = policy
         .bind_authorization(&service_context, Ability::View)
         .map_err(|_| laravel::abort_with(500, "Unable to bind UUID principal"))?;
@@ -401,7 +418,6 @@ async fn standalone_identity_equivalence() -> laravel::Result<()> {
     row.insert("owner_type", Value::Text("contact"));
     assert!(!plan.check(&row).allowed());
     // The same standalone resource uses every persisted model and the revision fence.
-    authority.revisions().initialize(boundary, 1).await?;
     let catalog = PermissionCatalog::<StandaloneDocument>::new(vec![
         Permission::new(Ability::View, "documents.view")
             .with_grants()
@@ -424,7 +440,7 @@ async fn standalone_identity_equivalence() -> laravel::Result<()> {
         catalog.clone(),
         8,
     )?;
-    let contact_context = registry.from_verified_direct_actor(contact).unwrap();
+    let contact_context = fixture_context(&authority, contact).await?;
     assert_eq!(
         policy.query(&context).await?.ids_after(None, 100).await?,
         vec![1]
@@ -717,7 +733,8 @@ async fn uuid_equivalence() -> laravel::Result<()> {
     let principal_id = Uuid::from_u128(7);
     initialize(boundary(tenant), 1).await?;
     initialize(boundary(other_tenant), 1).await?;
-    let context = verified_context(boundary(tenant), principal(boundary(tenant), principal_id));
+    let context =
+        verified_context(boundary(tenant), principal(boundary(tenant), principal_id)).await?;
     let validated = ValidatedPolicy::new(deal_rules()).unwrap();
     let plan = validated
         .bind_authorization(&context, Ability::View)
@@ -808,8 +825,8 @@ async fn guarded_fact_administration() -> laravel::Result<()> {
     let b = boundary(1_i64);
     let actor = principal(b, 9931_i64);
     let target = principal(b, 9932_i64);
-    let ctx = verified_context(b, actor);
-    let target_ctx = verified_context(b, target);
+    let ctx = verified_context(b, actor).await?;
+    let target_ctx = verified_context(b, target).await?;
     let cat = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view")
             .with_grants()
@@ -1016,9 +1033,9 @@ async fn delegation_equivalence() -> laravel::Result<()> {
     let actor = principal(b, 9921_i64);
     let recipient = entity(b, "contact", 9921_i64);
     let third = principal(b, 9923_i64);
-    let ctx = verified_context(b, actor);
-    let recipient_ctx = verified_context(b, recipient);
-    let third_ctx = verified_context(b, third);
+    let ctx = verified_context(b, actor).await?;
+    let recipient_ctx = verified_context(b, recipient).await?;
+    let third_ctx = verified_context(b, third).await?;
     let cat = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view").with_delegation(),
     ])
@@ -1242,6 +1259,22 @@ async fn delegation_equivalence() -> laravel::Result<()> {
             .await?
     );
 
+    authority.identities().suspend_actor(actor).await?;
+    assert_eq!(policy.query(&recipient_ctx).await?.count().await?, 0);
+    assert_eq!(policy.query(&third_ctx).await?.count().await?, 0);
+    authority
+        .identities()
+        .resume_actor(actor, async |_, _| Ok(true))
+        .await?;
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    let ctx = verified_context(b, actor).await?;
+    assert!(
+        policy
+            .query(&third_ctx)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
     let old = policy.query(&third_ctx).await?;
     store.revoke(b, root).await?;
     assert_eq!(old.count().await?, 0);
@@ -1311,8 +1344,8 @@ async fn standalone_delegation_lifecycle() -> laravel::Result<()> {
     authority.rbac(catalog.clone()).provision(boundary).await?;
     let root_actor = principal(boundary, Uuid::from_u128(12345));
     let target = entity(boundary, "contact", 12345_i64);
-    let ctx = verified_context(boundary, root_actor);
-    let target_ctx = verified_context(boundary, target);
+    let ctx = verified_context(boundary, root_actor).await?;
+    let target_ctx = verified_context(boundary, target).await?;
     let store = authority.grants(catalog.clone());
     let make_policy = |version, ability| {
         authority.policy_with_permissions(
@@ -1412,7 +1445,7 @@ async fn grant_equivalence() -> laravel::Result<()> {
     let tenant = boundary(1_i64);
     let other = boundary(2_i64);
     let actor = principal(tenant, 971_i64);
-    let ctx = verified_context(tenant, actor);
+    let ctx = verified_context(tenant, actor).await?;
     let cat = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view")
             .with_grants()
@@ -1534,7 +1567,7 @@ async fn grant_equivalence() -> laravel::Result<()> {
     rel.grant(tenant, user, "viewer", resource(tenant, file(9)))
         .await?;
     let owner = principal(tenant, 8_i64);
-    let owner_ctx = verified_context(tenant, owner);
+    let owner_ctx = verified_context(tenant, owner).await?;
     let owner_deny = store
         .issue(
             tenant,
@@ -1641,7 +1674,7 @@ async fn grant_equivalence() -> laravel::Result<()> {
     // UUID target + required constraints.
     let ut = boundary(Uuid::from_u128(1));
     let up = principal(ut, Uuid::from_u128(971));
-    let uc = verified_context(ut, up);
+    let uc = verified_context(ut, up).await?;
     let cat = PermissionCatalog::<UuidDeal>::new(vec![
         Permission::new(Ability::View, "deals.view").with_grants(),
     ])
@@ -1681,7 +1714,7 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     let tenant = boundary(1_i64);
     let other = boundary(2_i64);
     let actor = principal(tenant, 901_i64);
-    let ctx = verified_context(tenant, actor);
+    let ctx = verified_context(tenant, actor).await?;
     let catalog = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view").with_relation("viewer"),
     ])
@@ -1760,7 +1793,7 @@ async fn rebac_equivalence() -> laravel::Result<()> {
             foreign,
         )
         .await?;
-    let other_ctx = verified_context(other, principal(other, 901_i64));
+    let other_ctx = verified_context(other, principal(other, 901_i64)).await?;
     let other_catalog = PermissionCatalog::<File>::new(vec![
         Permission::new(Ability::View, "files.view").with_relation("viewer"),
     ])
@@ -1878,7 +1911,7 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     // UUID target correlation and mandatory constraints.
     let ut = boundary(Uuid::from_u128(1));
     let up = principal(ut, Uuid::from_u128(900));
-    let uc = verified_context(ut, up);
+    let uc = verified_context(ut, up).await?;
     let cat = PermissionCatalog::<UuidDeal>::new(vec![
         Permission::new(Ability::View, "deals.view").with_relation("viewer"),
     ])
@@ -2003,7 +2036,7 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         catalog.clone(),
         8,
     )?;
-    let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 9_i64));
+    let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 9_i64)).await?;
     let scope = policy.query(&context).await?;
     assert!(scope.contains(ResourceId::new(9)).await?);
     assert!(!scope.contains(ResourceId::new(3)).await?);
@@ -2140,7 +2173,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     store
         .assign_role(boundary(1_i64), principal(boundary(1_i64), 12_i64), root)
         .await?;
-    let diamond_context = verified_context(boundary(1_i64), principal(boundary(1_i64), 12_i64));
+    let diamond_context =
+        verified_context(boundary(1_i64), principal(boundary(1_i64), 12_i64)).await?;
     let diamond_policy = VersionedPolicy::<File>::with_permissions(
         bigint_authority(),
         2,
@@ -2236,7 +2270,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
             Ability::View,
         )
         .await?;
-    let direct_context = verified_context(boundary(1_i64), principal(boundary(1_i64), 10_i64));
+    let direct_context =
+        verified_context(boundary(1_i64), principal(boundary(1_i64), 10_i64)).await?;
     let direct_policy = policy.query(&direct_context).await?;
     assert!(direct_policy.contains(ResourceId::new(9)).await?);
     assert!(direct_policy.contains(ResourceId::new(11)).await?);
@@ -2309,7 +2344,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         catalog,
         8,
     )?;
-    let tenant_two_context = verified_context(boundary(2_i64), principal(boundary(2_i64), 9_i64));
+    let tenant_two_context =
+        verified_context(boundary(2_i64), principal(boundary(2_i64), 9_i64)).await?;
     let tenant_two_scope = tenant_two_policy.query(&tenant_two_context).await?;
     assert!(tenant_two_scope.contains(ResourceId::new(10)).await?);
     assert!(!tenant_two_scope.contains(ResourceId::new(9)).await?);
@@ -2363,7 +2399,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     let uuid_context = verified_context(
         boundary(uuid_tenant),
         principal(boundary(uuid_tenant), uuid_principal),
-    );
+    )
+    .await?;
     let uuid_scope = uuid_policy.query(&uuid_context).await?;
     assert!(uuid_scope.count().await? > 0);
     uuid_store
@@ -2383,8 +2420,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
 async fn mutation_and_scope_equivalence() -> laravel::Result<()> {
     let authority = bigint_authority();
     let b = boundary(1_i64);
-    let ctx = verified_context(b, principal(b, 7_i64));
-    let foreign = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64));
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let foreign = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64)).await?;
     let owner = TypedField::<File, i64>::new("owner_id");
     let locked = TypedField::<File, bool>::new("locked");
     let id = TypedField::<File, i64>::new("id");
@@ -2615,9 +2652,9 @@ async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
     conn.query("INSERT INTO authority_test_composite_files VALUES (1,1,NULL,false),(2,1,'other tenant',false)").statement().await?;
     let authority = bigint_authority();
     let b = boundary(1_i64);
-    let ctx = verified_context(b, principal(b, 7_i64));
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
     let foreign_b = boundary(2_i64);
-    let foreign = verified_context(foreign_b, principal(foreign_b, 7_i64));
+    let foreign = verified_context(foreign_b, principal(foreign_b, 7_i64)).await?;
     let title = TypedField::<CompositeFile, &'static str>::new("title");
     let locked = TypedField::<CompositeFile, bool>::new("locked");
     let fields = FieldReadPolicy::new(
@@ -2813,7 +2850,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     let actor = principal(b, 8801_i64);
     let target = principal(b, 8802_i64);
     let contact = entity(b, "contact", 8802_i64);
-    let ctx = verified_context(b, actor);
+    let ctx = verified_context(b, actor).await?;
     let approve = async |_: &mut db::AnyTransaction<'_>,
                          _: &AuthorizationContext,
                          _: RoleChange| Ok(RoleAdminDecision::Verified);
@@ -2862,7 +2899,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     let policy = authority.policy_with_permissions(2, Ability::View, vec![], catalog, 4)?;
     assert_eq!(
         policy
-            .query(&verified_context(b, target))
+            .query(&verified_context(b, target).await?)
             .await?
             .count()
             .await?,
@@ -2871,14 +2908,14 @@ async fn administration_and_duties() -> laravel::Result<()> {
     admin.change(&ctx, assign, approve).await?;
     assert!(
         policy
-            .query(&verified_context(b, target))
+            .query(&verified_context(b, target).await?)
             .await?
             .contains(ResourceId::new(8))
             .await?
     );
     assert_eq!(
         policy
-            .query(&verified_context(b, contact))
+            .query(&verified_context(b, contact).await?)
             .await?
             .count()
             .await?,
@@ -2917,7 +2954,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     let extra = rbac.create_role(b, "sod_extra").await?;
     rbac.assign_role(b, target, extra).await?;
     assert!(rbac.exclude_roles(b, maker, extra).await.is_err());
-    let old = policy.query(&verified_context(b, target)).await?;
+    let old = policy.query(&verified_context(b, target).await?).await?;
     rbac.deny_direct_permission(b, actor, Ability::View).await?;
     assert!(
         admin
@@ -2947,7 +2984,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     assert_eq!(old.count().await?, 0);
     assert_eq!(
         policy
-            .query(&verified_context(b, target))
+            .query(&verified_context(b, target).await?)
             .await?
             .count()
             .await?,
@@ -2963,7 +3000,8 @@ async fn administration_and_duties() -> laravel::Result<()> {
     assert_ne!(a.is_ok(), c.is_ok());
     // Four-eyes mode: approval must be separate, current and exactly scoped.
     let approver = principal(b, 8804_i64);
-    let approver_ctx = verified_context(b, approver);
+    let target_approval_context = verified_context(b, target).await?;
+    let approver_ctx = verified_context(b, approver).await?;
     rbac.assign_role(b, approver, maker).await?;
     rbac.grant_role_administration(b, actor, maker, RoleAdminMode::ManageWithApproval)
         .await?;
@@ -2982,7 +3020,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     assert!(
         admin
             .change(&ctx, assign, async |_, _, _| Ok(
-                RoleAdminDecision::ApprovedBy(verified_context(b, target))
+                RoleAdminDecision::ApprovedBy(target_approval_context)
             ))
             .await
             .is_err()
@@ -3051,7 +3089,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
         .await?;
     assert!(
         policy
-            .query(&verified_context(b, target))
+            .query(&verified_context(b, target).await?)
             .await?
             .contains(ResourceId::new(8))
             .await?
@@ -3074,7 +3112,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
         .revisions()
         .remove_entity(actor, async |_| Ok(()))
         .await?;
-    rbac.assign_role(b, actor, maker).await?;
+    assert!(rbac.assign_role(b, actor, maker).await.is_err());
     rbac.grant_role_administration(b, approver, maker, RoleAdminMode::Approve)
         .await?;
     assert!(
@@ -3121,7 +3159,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     let uuid_actor = principal(standalone, Uuid::from_u128(42));
     let contact = entity(standalone, "contact", 42_i64);
     let same_id_user = principal(standalone, 42_i64);
-    let service_ctx = verified_context(standalone, uuid_actor);
+    let service_ctx = verified_context(standalone, uuid_actor).await?;
     store.assign_role(standalone, uuid_actor, reader).await?;
     store
         .grant_role_administration(standalone, uuid_actor, reader, RoleAdminMode::Manage)
@@ -3134,7 +3172,7 @@ async fn administration_and_duties() -> laravel::Result<()> {
     assert!(
         administration
             .change(
-                &verified_context(standalone, same_id_user),
+                &verified_context(standalone, same_id_user).await?,
                 contact_change,
                 approve
             )
@@ -3147,14 +3185,14 @@ async fn administration_and_duties() -> laravel::Result<()> {
     let scope = service.policy_with_permissions(1, Ability::View, vec![], docs, 4)?;
     assert!(
         scope
-            .query(&verified_context(standalone, contact))
+            .query(&verified_context(standalone, contact).await?)
             .await?
             .contains(ResourceId::new(1))
             .await?
     );
     assert_eq!(
         scope
-            .query(&verified_context(standalone, same_id_user))
+            .query(&verified_context(standalone, same_id_user).await?)
             .await?
             .count()
             .await?,
@@ -3205,8 +3243,8 @@ async fn durable_audit_and_events() -> laravel::Result<()> {
     let actor = principal(b, Uuid::from_u128(765));
     let approver = principal(b, 766_i64);
     let recipient = entity(b, "contact", 765_i64);
-    let ctx = verified_context(b, actor);
-    let approval = verified_context(b, approver);
+    let ctx = verified_context(b, actor).await?;
+    let approval = verified_context(b, approver).await?;
     let correlation = Uuid::from_u128(4321);
     let attributed = authority
         .clone()
@@ -3223,9 +3261,9 @@ async fn durable_audit_and_events() -> laravel::Result<()> {
         .await?;
     let before = audit.events_after(b, -1, 500).await?;
     let cursor = before.last().unwrap().revision;
-    assert_eq!(before[2].action, "role_created");
-    assert_eq!(before[2].actor_type.as_deref(), Some(actor.entity_type()));
-    assert_eq!(before[2].correlation_id, Some(correlation));
+    let created = before.iter().find(|e| e.action == "role_created").unwrap();
+    assert_eq!(created.actor_type.as_deref(), Some(actor.entity_type()));
+    assert_eq!(created.correlation_id, Some(correlation));
     let admin = attributed.role_administration(1)?;
     let command = RoleChange::Assign {
         principal: recipient,
@@ -3346,9 +3384,9 @@ async fn dynamic_duties() -> laravel::Result<()> {
     let approve = DutyAction::new("approve").unwrap();
     assert!(DutyAction::new("a;drop table").is_err());
     duties.exclude(b, &make, &approve).await?;
-    let actor = verified_context(b, principal(b, 123456_i64));
-    let contact = verified_context(b, entity(b, "contact", 123456_i64));
-    let foreign = verified_context(b2, principal(b2, 123456_i64));
+    let actor = verified_context(b, principal(b, 123456_i64)).await?;
+    let contact = verified_context(b, entity(b, "contact", 123456_i64)).await?;
+    let foreign = verified_context(b2, principal(b2, 123456_i64)).await?;
     let title = TypedField::<CompositeFile, &'static str>::new("title");
     let policy = |version| {
         MutationPolicy::new(
@@ -3570,7 +3608,7 @@ async fn dynamic_schema_equivalence() -> laravel::Result<()> {
     .await?;
     let authority = bigint_authority();
     let b = boundary(1_i64);
-    let ctx = verified_context(b, principal(b, 7_i64));
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
     let mapping = vec![
         DynamicField::new("total", "number_slot", Kind::Integer),
         DynamicField::new("status", "text_slot", Kind::Text),
@@ -3784,9 +3822,9 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
         },
     }];
     let policy = authority.dynamic_policy(&schema, "read_deal", &rules, 4)?;
-    let user = verified_context(b, principal(b, 42_i64));
-    let contact = verified_context(b, entity(b, "contact", 42_i64));
-    let uuid = verified_context(b, principal(b, native));
+    let user = verified_context(b, principal(b, 42_i64)).await?;
+    let contact = verified_context(b, entity(b, "contact", 42_i64)).await?;
+    let uuid = verified_context(b, principal(b, native)).await?;
     assert_eq!(
         policy.query(&user).await?.ids_after(None, 100).await?,
         vec![a]
@@ -3811,8 +3849,8 @@ async fn organizational_scope_equivalence() -> laravel::Result<()> {
     let authority = bigint_authority();
     let b = boundary(1_i64);
     let actor = principal(b, 98765_i64);
-    let ctx = verified_context(b, actor);
-    let contact = verified_context(b, entity(b, "contact", 98765_i64));
+    let ctx = verified_context(b, actor).await?;
+    let contact = verified_context(b, entity(b, "contact", 98765_i64)).await?;
     let rbac = authority.rbac(
         PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap(),
     );
@@ -4002,7 +4040,7 @@ async fn target_assignment_equivalence() -> laravel::Result<()> {
     let b = boundary(1_i64);
     let b2 = boundary(2_i64);
     let actor = principal(b, 98766_i64);
-    let ctx = verified_context(b, actor);
+    let ctx = verified_context(b, actor).await?;
     let conn = db::default_connection()?;
     conn.query("CREATE TABLE authority_test_assignments(id BIGINT,tenant_id BIGINT,assignee_type TEXT,
         assignee_bigint BIGINT,assignee_uuid UUID,locked BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,id))").statement().await?;
@@ -4343,7 +4381,7 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
     .statement()
     .await?;
     let actor = principal(b, Uuid::from_u128(3456));
-    let ctx = verified_context(b, actor);
+    let ctx = verified_context(b, actor).await?;
     let rel = authority.relationships();
     let team = resource::<StandaloneTeam>(b, ResourceId::new(1));
     rel.grant(b, RelationshipSubject::principal(actor), "member", team)
@@ -4411,6 +4449,201 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn identity_lifecycle_equivalence() -> laravel::Result<()> {
+    use authority_laravel::IdentityLifecycle;
+    let b = boundary(1_i64);
+    let authority = bigint_authority();
+    let actor = principal(b, 876543_i64);
+    let lifecycle: IdentityLifecycle = authority.identities();
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: EntityIdentity| Ok(true);
+    let unverified = authority
+        .registry()
+        .from_verified_direct_actor(actor)
+        .unwrap();
+    let policy = authority.policy::<File>(
+        2,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+        4,
+    )?;
+    assert!(policy.query(&unverified).await.is_err());
+    assert!(
+        lifecycle
+            .verify_context(actor, AuthenticationMethod::Mfa, 300, verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        lifecycle
+            .enroll_actor(actor, async |_, _| Ok(false))
+            .await
+            .is_err()
+    );
+    lifecycle.enroll_actor(actor, verify).await?;
+    assert!(
+        lifecycle
+            .verify_context(actor, AuthenticationMethod::Mfa, 300, async |_, _| Ok(
+                false
+            ))
+            .await
+            .is_err()
+    );
+    let ctx = lifecycle
+        .verify_context(actor, AuthenticationMethod::Mfa, 300, verify)
+        .await?;
+    let mfa_policy = authority.policy::<File>(
+        2,
+        Ability::View,
+        vec![
+            Rule::allow(Ability::View, TypedExpr::always()),
+            Rule::require(
+                Ability::View,
+                TypedExpr::authenticated_with(AuthenticationMethod::Mfa),
+            ),
+        ],
+        4,
+    )?;
+    let password = lifecycle
+        .verify_context(actor, AuthenticationMethod::Password, 300, verify)
+        .await?;
+    assert_eq!(mfa_policy.query(&password).await?.count().await?, 0);
+    assert!(
+        mfa_policy
+            .query(&ctx)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    assert_eq!(mfa_policy.query(&password).await?.count().await?, 0);
+    let expired = lifecycle
+        .verify_context(actor, AuthenticationMethod::Mfa, 2, verify)
+        .await?;
+    let expiring = policy.query(&expired).await?;
+    assert!(expiring.contains(ResourceId::new(8)).await?);
+    db::default_connection()?
+        .query("SELECT pg_sleep(2.1)")
+        .select()
+        .await?;
+    assert_eq!(expiring.count().await?, 0);
+    assert_eq!(policy.query(&expired).await?.count().await?, 0);
+    assert!(
+        policy
+            .query(&ctx)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    let old = policy.query(&ctx).await?;
+    assert!(old.contains(ResourceId::new(8)).await?);
+    lifecycle.invalidate_contexts(actor).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    let stale_plan = compile::<File>(
+        &ctx,
+        Ability::View,
+        &[Rule::allow(Ability::View, TypedExpr::always())],
+    )
+    .unwrap();
+    assert_eq!(authority.query(&stale_plan)?.count().await?, 0);
+    let mutation = MutationPolicy::new(
+        authority.policy::<File>(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["locked"],
+        TypedExpr::always(),
+    )?;
+    assert!(
+        mutation
+            .update(
+                &ctx,
+                ResourceId::new(8),
+                MutationPatch::new().set(TypedField::<File, bool>::new("locked"), true)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    let fresh = lifecycle
+        .verify_context(actor, AuthenticationMethod::Mfa, 300, verify)
+        .await?;
+    assert!(
+        policy
+            .query(&fresh)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    let contact = entity(b, "contact", 876543_i64);
+    let contact_ctx = verified_context(b, contact).await?;
+    let other_b = boundary(2_i64);
+    let other = verified_context(other_b, principal(other_b, 876543_i64)).await?;
+    let other_policy = authority.policy::<File>(
+        1,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+        4,
+    )?;
+    lifecycle.suspend_actor(actor).await?;
+    assert!(
+        lifecycle
+            .verify_context(actor, AuthenticationMethod::Mfa, 300, verify)
+            .await
+            .is_err()
+    );
+    assert_eq!(policy.query(&fresh).await?.count().await?, 0);
+    assert!(
+        policy
+            .query(&contact_ctx)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    assert!(
+        other_policy
+            .query(&other)
+            .await?
+            .contains(ResourceId::new(2))
+            .await?
+    );
+    lifecycle.resume_actor(actor, verify).await?;
+    assert_eq!(policy.query(&fresh).await?.count().await?, 0);
+    let current = lifecycle
+        .verify_context(actor, AuthenticationMethod::Mfa, 300, verify)
+        .await?;
+    assert!(
+        policy
+            .query(&current)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    let failed: laravel::Result<()> = authority
+        .revisions()
+        .remove_entity(actor, async |_| {
+            Err(laravel::abort_with(409, "deletion rollback"))
+        })
+        .await;
+    assert!(failed.is_err());
+    assert!(
+        policy
+            .query(&current)
+            .await?
+            .contains(ResourceId::new(8))
+            .await?
+    );
+    authority
+        .revisions()
+        .remove_entity(actor, async |_| Ok(()))
+        .await?;
+    assert_eq!(policy.query(&current).await?.count().await?, 0);
+    assert!(lifecycle.enroll_actor(actor, verify).await.is_err());
+    assert!(lifecycle.resume_actor(actor, verify).await.is_err());
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -4422,7 +4655,8 @@ impl FilePolicy {
         let context = verified_context(
             boundary(user.tenant_id),
             principal(boundary(user.tenant_id), principal_id),
-        );
+        )
+        .await?;
         let policy = laravel::resolve::<VersionedPolicy<File>>().await?;
         Ok(
             if policy
@@ -4488,7 +4722,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         conn.query("INSERT INTO authority_test_files VALUES (1,1,7,false),(2,2,7,false),(3,1,7,true),(4,1,8,false),(5,1,7,NULL),(6,NULL,7,false),(7,1,NULL,false)").statement().await?;
         initialize(boundary(1_i64), 1).await?;
         initialize(boundary(2_i64), 1).await?;
-        let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 7_i64));
+        let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 7_i64)).await?;
         let plan = compile::<File>(&context, Ability::View, &rules()).unwrap();
         let scoped = bigint_authority().query(&plan)?;
         let user = Member { id: 7, tenant_id: 1, password: None, remember_token: None };
@@ -4526,7 +4760,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
             Ok(())
         }).await?;
         let policy = laravel::resolve::<VersionedPolicy<File>>().await?;
-        let other_context = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64));
+        let other_context = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64)).await?;
         let other = policy.query(&other_context).await?;
         assert_eq!(other.ids_after(None, 100).await?, vec![2]);
         let old = policy.query(&context).await?;
@@ -4589,6 +4823,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(organizational_scope_equivalence()).await?;
         Box::pin(target_assignment_equivalence()).await?;
         Box::pin(standalone_scopes_and_targets()).await?;
+        Box::pin(identity_lifecycle_equivalence()).await?;
         Box::pin(durable_audit_and_events()).await?;
         Ok(())
     }).await

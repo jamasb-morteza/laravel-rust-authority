@@ -53,7 +53,7 @@ column; standalone resources omit it. No tenant model or dummy ID required.
 Implement EntityModel for host model descriptors and Resource for protected
 table/ability/schema. Use the registry to resolve a model-branded ID or
 registered polymorphic identity. Host authentication and membership checks
-are mandatory before creating a direct actor context.
+are mandatory before issuing a verified actor context.
 
 ~~~rust
 let user = authority.registry().resolve_model(
@@ -62,7 +62,12 @@ let user = authority.registry().resolve_model(
 let contact = authority.registry().resolve_model(
     boundary, ModelId::<Contact>::new(42),
 )?;
-let ctx = authority.registry().from_verified_direct_actor(user)?;
+// Trusted provisioning, once per actor:
+authority.identities().enroll_actor(user, verify_domain_identity).await?;
+// Each authenticated request, using the actual host session/membership:
+let ctx = authority.identities().verify_context(
+    user, AuthenticationMethod::Mfa, 300, verify_current_authenticated_actor,
+).await?;
 
 let reader = rbac.create_role(boundary, "reader").await?;
 rbac.grant_role_permission(boundary, reader, Ability::View).await?;
@@ -83,7 +88,7 @@ For fixed model FK use TypedField::eq_principal_of::<Model>(); for a
 heterogeneous BIGINT/UUID owner reference use TypedIdentityField.
 Type discriminators should use exact binary equality (TEXT COLLATE "C").
 VersionedPolicy is the authoritative mutable authorization path; the
-low-level static query is unversioned and rejects permission plans.
+low-level static query is unversioned, requires verified live context and rejects database-backed plans.
 No unrestricted query builder or mutation proof is exposed.
 
 ## Current features
@@ -98,7 +103,10 @@ No unrestricted query builder or mutation proof is exposed.
 - PostgreSQL native query scopes, counts, keyset pagination and bounded
   check_many (up to 1000 IDs). Revision-fenced compiled-plan cache.
 - Atomic trusted entity removal with domain deletion callback, fact cleanup,
-  closure rebuild and grant revocation. Host ensures lifecycle integrity.
+  closure rebuild, grant revocation and terminal identity tombstone.
+- Explicit actor enrollment, time-limited verified context, generation
+  invalidation, acting suspension/resumption and authentication-method rules.
+  See docs/IDENTITY-LIFECYCLE.md.
 - Standalone and shared-database tenant mode with an explicit named connection.
 
 See the compile-tested example in crates/laravel-authority/examples/consumer.rs.

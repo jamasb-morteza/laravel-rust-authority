@@ -17,6 +17,7 @@ mod dynamic;
 mod fact_administration;
 mod fields;
 mod grants;
+mod lifecycle;
 mod mutation;
 mod rbac;
 mod relationships;
@@ -28,6 +29,7 @@ pub use dynamic::DynamicPolicy;
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
+pub use lifecycle::IdentityLifecycle;
 pub use mutation::{MutationPatch, MutationPolicy, TargetAssignmentPolicy};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
@@ -109,9 +111,12 @@ impl Authority {
         &self,
         ctx: &authority_core::AuthorizationContext,
     ) -> laravel::Result<()> {
+        let verified = ctx
+            .verification()
+            .ok_or_else(|| laravel::abort_with(403, "Verified actor context required"))?;
         if self
             .registry
-            .from_verified_direct_actor(ctx.actor())
+            .from_verified_session(ctx.actor(), verified)
             .ok()
             .as_ref()
             != Some(ctx)
@@ -177,6 +182,10 @@ impl Authority {
     pub fn duties<R: Resource>(&self) -> laravel::Result<DutyStore<R>> {
         self.validate_resource::<R>()?;
         Ok(DutyStore::new(self.clone()))
+    }
+
+    pub fn identities(&self) -> IdentityLifecycle {
+        IdentityLifecycle::new(self.clone())
     }
 
     pub fn revisions(&self) -> RevisionStore {
@@ -660,6 +669,11 @@ fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> Auth
         builder: connection
             .table(scope.table())
             .filter(lower(connection, scope.predicate()))
+            .filter(lifecycle::context_fence(connection, &plan.context()))
+            .filter(lifecycle::resource_fence::<R>(
+                connection,
+                plan.context().boundary(),
+            ))
             .use_write_connection(),
         _resource: PhantomData,
     }

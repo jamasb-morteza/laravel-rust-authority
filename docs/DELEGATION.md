@@ -94,3 +94,10 @@ independence. Host must clean up on lifecycle/status changes. Root issue
 is privileged provisioning; protected fact administration issues only
 ordinary non-delegable grants. No durable audit, load benchmark or
 independent security review yet.
+
+
+Verified actor lifecycle is also authoritative for all ancestors: an issuer's
+acting suspension disables descendant grant access, and resumption can restore
+a still-valid chain. Terminal retirement revokes affected grants and descendants.
+Authentication-method-sensitive Deny/Require rules are rejected on delegable
+abilities. See IDENTITY-LIFECYCLE.md.

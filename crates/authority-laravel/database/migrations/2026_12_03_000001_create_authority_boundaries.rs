@@ -21,5 +21,25 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         UNIQUE (boundary_key,entity_type,id_kind),
         CHECK (NOT actor OR principal)
     )"#).statement().await?;
+    tx.query(r#"CREATE TABLE authority_identity_lifecycle (
+        boundary_key TEXT COLLATE "C" NOT NULL,
+        entity_type TEXT COLLATE "C" NOT NULL,
+        entity_id_bigint BIGINT,
+        entity_id_uuid UUID,
+        entity_key TEXT COLLATE "C" GENERATED ALWAYS AS (
+            CASE WHEN entity_id_bigint IS NOT NULL THEN 'i64:'||entity_id_bigint::text
+                 ELSE 'uuid:'||entity_id_uuid::text END) STORED NOT NULL,
+        id_kind SMALLINT GENERATED ALWAYS AS (CASE WHEN entity_id_bigint IS NOT NULL THEN 1 ELSE 2 END) STORED,
+        generation BIGINT NOT NULL CHECK(generation>0),
+        state SMALLINT NOT NULL CHECK(state IN (1,2,3)),
+        PRIMARY KEY(boundary_key,entity_type,entity_key),
+        FOREIGN KEY(boundary_key,entity_type,id_kind)
+            REFERENCES authority_entity_types(boundary_key,entity_type,id_kind),
+        CHECK ((entity_id_bigint IS NULL) <> (entity_id_uuid IS NULL))
+    )"#).statement().await?;
+    tx.query("CREATE INDEX authority_retired_bigint_idx ON authority_identity_lifecycle
+        (boundary_key,entity_type,entity_id_bigint) WHERE state=3 AND entity_id_bigint IS NOT NULL").statement().await?;
+    tx.query("CREATE INDEX authority_retired_uuid_idx ON authority_identity_lifecycle
+        (boundary_key,entity_type,entity_id_uuid) WHERE state=3 AND entity_id_uuid IS NOT NULL").statement().await?;
     Ok(())
 }

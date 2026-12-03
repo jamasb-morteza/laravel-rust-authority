@@ -109,6 +109,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
       FOR item IN SELECT key,value FROM jsonb_each('{
         "authority_duty_conflicts":["resource_type","first_action","second_action"],
         "authority_duty_history":["resource_type","resource_key","actor_type","actor_key","action","first_revision","last_revision"],
+        "authority_identity_lifecycle":["entity_type","entity_key","generation","state"],
         "authority_entity_types":["entity_type","id_kind","principal","actor","resource","relationship_node","delegator","delegation_recipient"],
         "authority_roles":["id","role_key","unrestricted"],
         "authority_role_entity_types":["role_id","entity_type"],
