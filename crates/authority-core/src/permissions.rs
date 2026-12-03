@@ -1,0 +1,97 @@
+use crate::{Error, Resource};
+use std::marker::PhantomData;
+
+fn valid_resource_key(value: &str) -> bool {
+    if value.is_empty() || value.len() > 63 {
+        return false;
+    }
+    let mut bytes = value.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn valid_permission_key(value: &str) -> bool {
+    if value.is_empty() || value.len() > 128 {
+        return false;
+    }
+    value.split('.').all(|segment| {
+        let mut bytes = segment.bytes();
+        bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+            && bytes.all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+            })
+    })
+}
+
+/// A stable, application-defined permission key mapped to a resource ability.
+/// Never reuse a key for different semantics after assigning it to users/roles.
+pub struct Permission<R: Resource> {
+    ability: R::Ability,
+    key: &'static str,
+}
+impl<R: Resource> Copy for Permission<R> {}
+impl<R: Resource> Clone for Permission<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<R: Resource> Permission<R> {
+    pub const fn new(ability: R::Ability, key: &'static str) -> Self {
+        Self { ability, key }
+    }
+    pub fn ability(&self) -> R::Ability {
+        self.ability
+    }
+    pub fn key(&self) -> &'static str {
+        self.key
+    }
+}
+
+/// Validated immutable mapping between a resource's abilities and stable
+/// permission keys. Each ability and key may occur only once.
+pub struct PermissionCatalog<R: Resource> {
+    entries: Vec<Permission<R>>,
+    _resource: PhantomData<fn() -> R>,
+}
+impl<R: Resource> Clone for PermissionCatalog<R> {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            _resource: PhantomData,
+        }
+    }
+}
+impl<R: Resource> PermissionCatalog<R> {
+    pub fn new(entries: Vec<Permission<R>>) -> Result<Self, Error> {
+        if entries.len() > 256 || !valid_resource_key(R::AUTHORITY_KEY) {
+            return Err(Error::InvalidSchema);
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            if !valid_permission_key(entry.key)
+                || entries[..index]
+                    .iter()
+                    .any(|previous| previous.key == entry.key || previous.ability == entry.ability)
+            {
+                return Err(Error::InvalidExpression);
+            }
+        }
+        Ok(Self {
+            entries,
+            _resource: PhantomData,
+        })
+    }
+    pub fn resource_key(&self) -> &'static str {
+        R::AUTHORITY_KEY
+    }
+    pub fn entries(&self) -> &[Permission<R>] {
+        &self.entries
+    }
+    pub fn key_for(&self, ability: R::Ability) -> Option<&'static str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.ability == ability)
+            .map(|entry| entry.key)
+    }
+}

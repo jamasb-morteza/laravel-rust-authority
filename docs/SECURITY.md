@@ -11,3 +11,31 @@ Read authorization is not mutation authorization. Versioned scopes use writer
 statement snapshots, not global real-time revocation or durable proofs.
 Independent review, concurrency, distributed failure, dynamic schemas,
 delegation, field authorization and RLS verification remain mandatory.
+
+
+## RBAC and direct permission administration
+
+RbacStore is a privileged infrastructure API, not an authorization endpoint.
+The host must authenticate and authorize every administrator operation and
+verify the target principal's current tenant membership before assigning
+roles or direct permissions. The package is intentionally independent of
+the host's user/membership schema and cannot perform that check itself.
+
+Tenant-qualified composite foreign keys constrain roles, permission catalog
+entries, role assignments, role-permission links and direct permissions.
+The resource query independently binds the verified tenant and principal
+keys in correlated EXISTS predicates. Role IDs alone are not authorization
+credentials. Do not trust a role ID or permission key supplied by a client.
+
+The permission catalog is immutable application configuration. Permission
+keys must not be reused for changed semantics. Role grants provide Allow only;
+direct Deny and static policy Deny override all allow paths. All RbacStore
+mutations run through the tenant revision transaction. Failed operations
+roll back both data and revision. The row-only Rust evaluator cannot resolve
+database permission state and returns Indeterminate for unresolved permission
+nodes; persisted checks must use the SQL-lowered VersionedPolicy.
+
+Role hierarchy, relationship-based grants, resource-instance grants,
+delegation, expiry, separation of duties, audit history, RLS, and independent
+security review remain outstanding. This implementation is not production
+ready.

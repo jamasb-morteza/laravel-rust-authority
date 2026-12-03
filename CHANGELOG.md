@@ -12,3 +12,8 @@
   normalization preserving required attributes, and internal decision reasons.
 - Forward revision-key migration, native UUID checks/keyset pagination, and 243-case
   PostgreSQL equivalence fixture. Experimental breaking Resource trait change.
+
+- Initial tenant-scoped RBAC, direct principal Allow/Deny, permission catalogs,
+  role management and correlated PostgreSQL EXISTS integration.
+- Composite tenant foreign keys and transactional revision invalidation for
+  all role/permission mutations; UUID and bigint integration coverage.

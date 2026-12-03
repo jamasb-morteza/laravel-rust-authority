@@ -40,9 +40,12 @@ let ids = scoped.ids_after(None, 50).await?;
 For revocation-sensitive resources, use VersionedPolicy rather than unversioned
 query. The host must authorize administrative operations and apply all
 authorization-state changes through RevisionStore::mutate. See the explicit
-consistency and threat model documents. Bigint and UUID identifiers, typed static bigint/boolean/UUID fields,
-mandatory constraints and bounded set membership are supported. No full RBAC/ReBAC/grants,
-field authorization, distributed cache or production security claim.
+consistency and threat model documents. Bigint and UUID identifiers, typed
+static bigint/boolean/UUID fields, mandatory constraints and bounded set
+membership are supported. Initial tenant-scoped RBAC and direct permissions
+are now implemented. Role hierarchy, ReBAC, resource-instance grants,
+delegation, field authorization and distributed cache remain planned. This is
+still experimental and has no production security claim.
 
 ## Typed policy example
 
@@ -97,9 +100,63 @@ See the live UUID and typed DSL fixture in
 ### Upgrade from initial development commit
 
 The second forward migration preserves all tenant revisions and converts the
-old BIGINT revision primary key into a type-tagged text key. Stop older
+old BIGINT revision primary key into a type-tagged text key. The third forward
+migration creates the tenant-scoped RBAC and direct-permission tables. Stop older
 Authority application processes before migration; the old adapter is not
 compatible with the new column name. Run the native Laravel migration and
 rebuild with the new associated types. No data migration of business tables
 is required. Back up persistent application databases before applying schema
 changes. This remains an experimental pre-release API.
+
+
+## Tenant-scoped RBAC and direct permissions
+
+Map typed resource abilities to stable permission keys. The permission catalog
+is static application configuration; provision it for each tenant before
+assigning roles or direct permissions.
+
+```rust
+let catalog = PermissionCatalog::<Deal>::new(vec![
+    Permission::new(Ability::View, "deals.view"),
+    Permission::new(Ability::Update, "deals.update"),
+]).map_err(|error| laravel::abort_with(500, error.to_string()))?;
+
+RevisionStore::initialize_tenant(TenantId(tenant_id), policy_version).await?;
+let rbac = RbacStore::<Deal>::new(catalog.clone());
+rbac.provision(TenantId(tenant_id)).await?;
+
+let reader = rbac.create_role(TenantId(tenant_id), "reader").await?;
+rbac.grant_role_permission(TenantId(tenant_id), reader, Ability::View).await?;
+rbac.assign_role(TenantId(tenant_id), PrincipalId(user_id), reader).await?;
+
+let policy = VersionedPolicy::<Deal>::with_permissions(
+    policy_version,
+    Ability::View,
+    rules,
+    catalog,
+    256,
+)?;
+let scoped = policy.query(&verified_context).await?;
+let can_view = scoped.contains(ResourceId::<Deal>::new(deal_id)).await?;
+
+// Direct permission is an independent allow path.
+rbac.grant_direct_permission(TenantId(tenant_id), PrincipalId(user_id), Ability::View).await?;
+
+// Direct deny overrides static and role-derived allows.
+rbac.deny_direct_permission(TenantId(tenant_id), PrincipalId(user_id), Ability::View).await?;
+rbac.revoke_direct_permission(TenantId(tenant_id), PrincipalId(user_id), Ability::View).await?;
+```
+
+Roles can be looked up by tenant-scoped key and deleted; deletion cascades
+assignments and role permissions. A RoleId from another tenant is rejected.
+All RbacStore writes use the tenant revision transaction. The host must
+authorize role administration and verify that target principals are current
+members of the tenant before calling the store. Never expose RbacStore as an
+unprotected HTTP CRUD endpoint.
+
+The compiler combines static ABAC, direct permissions and role-derived
+permissions in one SQL predicate using correlated `EXISTS` subqueries.
+No role lookup or resource post-filtering occurs in application memory.
+Direct Deny and static Deny take precedence over all Allow paths. The row-only
+Rust evaluator returns Indeterminate for database-backed permission checks;
+use the versioned PostgreSQL query for persisted resources.

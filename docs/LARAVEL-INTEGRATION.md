@@ -23,3 +23,14 @@ Phase B verification: native query Expr::eq/ne/lt/le/gt/ge, col-to-col
 comparisons and grouped conditions; native UUID values and Decode in pluck;
 native migration transaction preserves existing revision values. No raw
 policy SQL. Only the static forward schema migration uses raw PostgreSQL DDL.
+
+
+## Tenant-scoped RBAC
+Use `PermissionCatalog<R>` to map typed abilities to immutable keys and
+`RbacStore<R>` to provision the catalog, create/find/delete roles, assign or
+revoke roles, attach/revoke role permissions, and grant/deny/revoke direct
+permissions. All writes are transactionally revisioned. The host remains
+responsible for administrator authorization and target membership checks.
+Use `VersionedPolicy::with_permissions` to combine the catalog with static
+ABAC rules. Its correlated EXISTS checks execute in the same PostgreSQL
+resource query; direct Deny and static Deny override all Allow paths.

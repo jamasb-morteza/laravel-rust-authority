@@ -1,7 +1,8 @@
 //! Native Laravel 0.1.5 query lowering.
 #![forbid(unsafe_code)]
 use authority_core::{
-    BoundOperand, Compare, Identifier, Plan, Predicate, Resource, ResourceId, Value,
+    BoundOperand, Compare, Identifier, PermissionCheck, PermissionEffect, Plan, Predicate,
+    Resource, ResourceId, Value,
 };
 use authority_relational::ReadScope;
 use laravel::container::Registrar;
@@ -9,7 +10,9 @@ use laravel::db::{self, Builder, Condition, col, expr};
 use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
+mod rbac;
 mod revision;
+pub use rbac::{RbacStore, Role, RoleId};
 pub use revision::{RevisionStore, VersionedPolicy};
 
 /// Stateless native service entry point.
@@ -55,6 +58,51 @@ fn lower(p: &Predicate) -> Condition {
         Predicate::Any(ps) => db::any(ps.iter().map(lower)),
         Predicate::Not(p) => !lower(p),
         Predicate::Required(n, _) => col(n).is_not_null(),
+        Predicate::Permission(check) => permission_condition(check),
+    }
+}
+fn permission_condition(check: &PermissionCheck) -> Condition {
+    let tenant_key = check.tenant_key.as_str();
+    let principal_key = check.principal_key.as_str();
+    let resource_key = check.resource_key;
+    let permission_key = check.permission_key;
+    let direct = db::table("authority_principal_permissions")
+        .filter(col("authority_principal_permissions.tenant_key").eq(tenant_key))
+        .filter(col("authority_principal_permissions.principal_key").eq(principal_key))
+        .filter(
+            col("authority_principal_permissions.permission_id")
+                .eq(col("authority_permissions.id")),
+        );
+    let permission = db::table("authority_permissions")
+        .filter(col("authority_permissions.tenant_key").eq(tenant_key))
+        .filter(col("authority_permissions.resource_key").eq(resource_key))
+        .filter(col("authority_permissions.permission_key").eq(permission_key));
+    match check.effect {
+        PermissionEffect::Deny => db::exists(permission.filter(db::exists(
+            direct.filter(col("authority_principal_permissions.effect").eq(2_i16)),
+        ))),
+        PermissionEffect::Allow => {
+            let role_permission = db::table("authority_role_permissions")
+                .filter(
+                    col("authority_role_permissions.tenant_key")
+                        .eq(col("authority_principal_roles.tenant_key")),
+                )
+                .filter(
+                    col("authority_role_permissions.role_id")
+                        .eq(col("authority_principal_roles.role_id")),
+                )
+                .filter(
+                    col("authority_role_permissions.permission_id")
+                        .eq(col("authority_permissions.id")),
+                );
+            let role = db::table("authority_principal_roles")
+                .filter(col("authority_principal_roles.tenant_key").eq(tenant_key))
+                .filter(col("authority_principal_roles.principal_key").eq(principal_key))
+                .filter(db::exists(role_permission));
+            let direct_allow =
+                direct.filter(col("authority_principal_permissions.effect").eq(1_i16));
+            db::exists(permission.filter(db::exists(direct_allow) | db::exists(role)))
+        }
     }
 }
 /// Restricted read-only query. No access to underlying builder, raw SQL,

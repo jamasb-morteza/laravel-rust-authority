@@ -5,3 +5,16 @@ membership. Cross-tenant access: mandatory predicate. SQL injection: identifier
 validation and bound values. Missing attributes: fail closed. Future gates:
 revocation races, stale cache, graph explosion, confused deputy, field inference,
 policy injection, self-escalation, delegated token replay, TOCTOU, pool context leak.
+
+
+RBAC-specific threats: cross-tenant role attachment, forged principal keys,
+privilege escalation through role administration, stale role caches, direct
+Deny bypass, permission-key semantic reuse, and N+1/post-filter mistakes.
+Mitigations implemented: type-tagged tenant/principal keys, tenant-qualified
+composite foreign keys, tenant/principal/resource/permission predicates in
+correlated EXISTS queries, immutable validated permission catalogs, Deny
+precedence, and transactional revision fencing. The host must still validate
+administrator privileges and target membership. Permission keys are static
+trusted configuration, never request-controlled. Role hierarchy, graph
+traversal, delegation, expiration, and distributed cache consistency are
+not implemented.

@@ -19,22 +19,24 @@ All items require security, equivalence, documentation and appropriate concurren
 | L | AUTH-L01 unit; AUTH-L02 PostgreSQL; AUTH-L03 Redis; AUTH-L04 property; AUTH-L05 compile-fail; AUTH-L06 fuzz; AUTH-L07 stress; AUTH-L08 benchmarks; AUTH-L09 dependency review; AUTH-L10 independent review; AUTH-L11 docs; AUTH-L12 upgrades; AUTH-L13 release | Reproducible tests and independent review |
 
 First slice: typed resource and ability, trusted host context, allow/deny and tenant
-boundary, native policy/provider/query, real PostgreSQL equivalence, versioned cache
-and revocation. Initially implement restricted non-null boolean/integer expressions.
-No feature is production-ready until all applicable gates pass.
+boundary, native policy/provider/query, real PostgreSQL equivalence, versioned cache,
+revocation, initial tenant-scoped RBAC and direct permissions. The static expression
+engine supports non-null typed boolean/integer/UUID schema values with missing/null
+referenced fields failing closed. No feature is production-ready until all applicable
+gates pass.
 
 
 ## Current implementation evidence (2026-12-03)
 
 - AUTH-A03/A04/A05: initial semantics, threat model and workspace established; security review remains open.
 - AUTH-A01/A02/A06: 0.1.5 source audit and compiled API evidence for the initial subset; full capability and transitive license/security audit pending.
-- AUTH-B01/B02/B03/B04/B05/B06/B07/B08: restricted bigint/bool static-resource subset implemented and tested; generic IDs, richer attribute types, typed field DSL, complete decision diagnostics and dynamic schemas remain open.
+- AUTH-B01/B02/B03/B04/B05/B06/B07/B08: bigint/UUID identifiers, typed static-resource DSL, validation, explanations and tenant boundaries implemented; richer attributes and dynamic schemas remain open.
 - AUTH-C01/C03/C04/C05/C06/C07: initial service provider, container, async policy, native query, migration and integration fixture implemented; complete configuration, model extensions, HTTP integration remain open.
 - AUTH-D01/D02/D03/D04/D05/D09: native SQL predicate lowering, resource checks, restricted ID scopes, counts/keyset pagination and basic in-memory/SQL equivalence verified. Arbitrary joins, projection, search, aggregates and batch execution remain planned.
 - AUTH-G02/G04/G05/G10: bounded local compiled-plan cache, authoritative tenant revision, transactional mutation and sequential stale-scope/revocation tests implemented; distributed cache/outbox, atomic locks, single-flight, multi-process tests and TTL remain planned.
 - AUTH-H01: experimental facade implemented, with core-only feature configuration.
 - AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
-- First vertical slice is restricted to static ABAC/ownership and locked-resource denial, PostgreSQL revision fencing and transactional ownership revocation. Full RBAC/ReBAC/GBAC, production security and mutation authorization are not implemented.
+- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC and direct permissions, locked-resource denial, PostgreSQL revision fencing and transactional revocation. ReBAC/GBAC, role hierarchy, resource-instance grants, production security and mutation authorization are not implemented.
 
 ## Phase B / H04 progress (2026-12-03)
 - AUTH-B01/B02/B03: associated resource, tenant and principal IDs with native
@@ -51,7 +53,25 @@ No feature is production-ready until all applicable gates pass.
   typed pagination, 243-case live SQL equivalence fixture; migration upgrade.
 - AUTH-G02/G04/G10: type-tagged revision keys, upfront policy validation,
   bigint and UUID revocation isolation verified. Distributed guarantees remain.
-- AUTH-L01/L02/L05: initial 12 unit, 4 compile-fail, 1 positive doctest, 1 provider and 1 live
+- AUTH-L01/L02/L05: initial 13 unit, 4 compile-fail, 1 positive doctest, 1 provider and 1 live
   PostgreSQL test. No production-readiness claim.
-- Next: authoritative RBAC/direct permissions with tenant-aware relational
-  EXISTS, then hierarchy, ReBAC and grants; keep the same validated plan.
+## Phase E initial slice (2026-12-03)
+- AUTH-E01 (partial): tenant-scoped role create/find/delete, role-permission
+  grants, principal-role assignment/revocation, composite tenant FKs and
+  correlated EXISTS lowering.
+- AUTH-E03 (partial): direct principal Allow/Deny/revoke. Deny overrides static
+  and role-derived Allow.
+- AUTH-E04 (partial): static typed ABAC is composed with permission paths in
+  the same predicate. No dynamic attribute schema or request-supplied policy.
+- AUTH-E09 (partial): immediate revocation through the existing tenant revision
+  fence; no expiration scheduler or TTL grants.
+- AUTH-G04/G10: role, permission and catalog mutations invalidate old scopes;
+  failed cross-tenant assignment rolls back its revision increment.
+- AUTH-L01/L02: live PostgreSQL 18.7 verifies bigint and UUID principal/tenant
+  paths, tenant isolation, role grants, direct Allow/Deny, static Deny
+  precedence, cascades and stale-scope rejection.
+- Still open: role hierarchy/inheritance, role listing APIs, resource
+  instance grants, ReBAC tuples, delegation, expiration, separation of duties,
+  policy audit events, mutation revalidation and multi-process stress tests.
+- Next: role hierarchy with cycle-safe bounded traversal, only after defining
+  explicit inheritance semantics and tests; then ReBAC/relationship tuples.

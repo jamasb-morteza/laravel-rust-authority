@@ -3,9 +3,11 @@ Application owns users, tenant membership and business resources. Resources
 declare ID/tenant/principal representations (BIGINT or UUID), with boolean,
 BIGINT and UUID attributes. Resource identifiers must be unique and stable
 within the tenant. Native database schema must match trusted descriptors.
-Planned tables: tenant-scoped roles, assignments, permissions, tuples, grants,
-policy schemas and outbox. Composite tenant-aware keys; increment revisions
-transactionally. No duplicate domain tables required.
+The application continues to own users, tenant membership and business
+resources. The package now owns tenant-scoped roles, permission catalog
+entries, role assignments, role-permission links and direct principal
+permissions. Relationship tuples, resource grants, policy schemas and outbox
+remain planned. No duplicate domain tables required.
 
 ## Implemented PostgreSQL migrations
 Migration 000001 creates authority_tenant_revisions (tenant_id BIGINT PRIMARY
@@ -22,4 +24,31 @@ Upgrade requires downtime for older processes: migration renames a column
 used by the old adapter, and PostgreSQL may take an exclusive lock during
 the conversion. No backward-compatible rolling deployment is claimed.
 Forward migration and pre-existing revision preservation verified in the
-local PostgreSQL 18.7 fixture. No package grant/role/relationship tables yet.
+local PostgreSQL 18.7 fixture.
+
+Migration 000003 creates:
+- authority_roles: tenant-qualified role key and internal BIGINT identity.
+- authority_permissions: tenant/resource namespace/stable permission key.
+- authority_role_permissions: tenant-qualified role-to-permission links.
+- authority_principal_roles: tenant-qualified typed principal-to-role links.
+- authority_principal_permissions: direct principal permission with effect
+  1=Allow or 2=Deny.
+
+Composite foreign keys include tenant_key on both sides. A role or permission
+cannot be linked across tenants even if an application supplies a foreign
+role ID. Principal keys are canonical i64:/uuid: strings. Indexes support
+principal-to-role, role-to-permission and direct-permission EXISTS queries.
+Permission keys are provisioned from a validated immutable Rust
+PermissionCatalog and must never be reused for different semantics.
+
+Role permissions grant Allow only. Direct permissions can Allow or Deny;
+direct Deny overrides role and static Allow. The permission compiler uses
+correlated EXISTS, with tenant/principal/resource/key predicates, in the same
+resource SQL statement. All RbacStore writes use RevisionStore::mutate.
+RbacStore cannot validate membership in the host's user table; the host must
+authorize administrators and verify target membership.
+
+The tables do not yet model role hierarchy, relationship tuples, resource
+instance grants, delegation, expiry, separation of duties, or audit history.
+Upgrade requires the 000003 migration after 000002 and uses the existing
+tenant revision rows as the parent tenancy boundary.

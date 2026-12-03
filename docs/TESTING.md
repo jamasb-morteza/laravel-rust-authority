@@ -1,12 +1,13 @@
 # Testing
-Unit: tenant, allow/deny, default deny, schema validation, missing values.
-Compile-fail: cross-resource ability. Integration: native policy and provider,
-PostgreSQL checks vs row results including NULL/negation, transaction revocation,
-Redis loss and concurrency. No production readiness until independent review.
+Unit: tenant, allow/deny, default deny, schema validation, missing values and
+permission-catalog validation. Compile-fail: cross-resource ability and typed
+field mismatches. Integration: native policy/provider, PostgreSQL SQL/row
+equivalence, NULL/negation and transactional revision fencing. No production
+readiness until Redis/distributed failure, concurrency and independent review.
 
 Initial validation: cargo fmt/check/clippy -D warnings, workspace tests, core-only
-tests and rustdoc pass. 7 core unit tests, 1 compile-fail doctest, 1 provider
-boot test and 1 live PostgreSQL 18.7 integration test. Live fixture exercises
+tests and rustdoc pass. The initial baseline had 7 core unit tests, 1 compile-fail
+doctest, 1 provider boot test and 1 live PostgreSQL 18.7 integration test. Live fixture exercises
 native migrations/policies, SQL/point/in-memory equivalence, NULL protection,
 tenant-separated cache, revision rollback, committed ownership revocation,
 old-scope rejection and monotonic policy publication. The runner provisions
@@ -24,3 +25,15 @@ separation and preservation of pre-existing revision values through the
 forward migration. Test incorrect field declaration, invalid inactive
 ability, ordered comparison type, unbounded list iterator and normalization
 with missing fields. No performance benchmarks or multi-process tests yet.
+
+
+## Phase E initial RBAC/direct-permission slice
+13 core unit tests, 4 compile-fail doctests, 1 positive doctest, 1 provider
+boot test and 1 live PostgreSQL integration test. The live test exercises
+tenant catalog provisioning, role creation/lookup, role-permission grants,
+principal-role assignment/revocation, direct Allow/Deny/revocation, Deny
+precedence over role-derived and static allows, role deletion/cascades,
+cross-tenant role rejection, rollback of failed-operation revision changes,
+stale-scope invalidation, and UUID tenant/principal RBAC. SQL scopes are
+checked against actual persisted rows. No hierarchy/graph, multi-process,
+stress, fuzz, or performance tests yet.

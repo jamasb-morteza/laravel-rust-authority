@@ -35,3 +35,37 @@ tenant boundary, matching deny, failed mandatory constraint, no applicable
 allow, allowed. The explanation is a reason code, not a policy-level audit
 trace. Do not expose it directly to untrusted callers. Persisted resource
 checks remain authoritative SQL operations.
+
+
+## Tenant-scoped permissions
+
+For a permission-enabled plan, the final predicate is:
+
+`tenant boundary AND mandatory constraints AND NOT(static deny OR direct deny) AND (static allow OR direct allow OR role-derived allow)`.
+
+Role-derived permissions and direct Allow are additional Allow paths, not
+implicit administrator bypasses. Direct Deny is checked independently and
+wins even when a role or static ABAC rule allows access. Role permissions
+currently grant only; there is no role-derived Deny effect. The static
+permission catalog maps one typed Ability to one stable key per resource.
+Keys are immutable semantic identifiers and are provisioned per tenant.
+
+Role and permission administration is trusted host functionality. The host
+must authorize the administrator and verify target membership. The package
+cannot validate membership against an application-specific users table.
+Composite tenant-qualified foreign keys prevent a role or permission row
+from being attached across tenants. Permission SQL also binds the verified
+tenant and principal keys in every correlated EXISTS query.
+
+The row-only Rust evaluator cannot inspect PostgreSQL role assignments or
+direct permissions; such a plan returns Indeterminate unless a static
+deny/boundary result is already decisive. Persisted resource checks must use
+the SQL-lowered plan. Every role, assignment, role permission, direct
+permission and catalog provisioning mutation increments the tenant revision
+within the same transaction. A committed mutation invalidates older scopes;
+a failed mutation rolls back its revision increment. These guarantees are
+statement-snapshot guarantees, not durable mutation proofs or global
+real-time revocation.
+
+This slice does not include hierarchy, ReBAC, instance grants, delegation,
+expiration, separation of duties, conditional roles, audit trails or RLS.

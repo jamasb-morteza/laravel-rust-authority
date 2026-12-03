@@ -1,7 +1,8 @@
 //! Authoritative revision fencing and bounded immutable-plan caching.
 use crate::{AuthorizedQuery, query_on};
 use authority_core::{
-    Identifier, Plan, Resource, ResourceContext, Rule, TenantId, ValidatedPolicy, Value,
+    Identifier, PermissionCatalog, Plan, Resource, ResourceContext, Rule, TenantId,
+    ValidatedPolicy, Value,
 };
 use laravel::{
     abort_with,
@@ -103,6 +104,7 @@ pub struct VersionedPolicy<R: Resource> {
     version: i64,
     ability: R::Ability,
     policy: ValidatedPolicy<R>,
+    permissions: Option<PermissionCatalog<R>>,
     capacity: usize,
     cache: Mutex<Cache<R>>,
 }
@@ -111,6 +113,29 @@ impl<R: Resource> VersionedPolicy<R> {
         version: i64,
         ability: R::Ability,
         rules: Vec<Rule<R>>,
+        capacity: usize,
+    ) -> laravel::Result<Self> {
+        Self::build(version, ability, rules, None, capacity)
+    }
+
+    /// Construct a versioned policy whose Allow path also includes registered
+    /// direct permissions and tenant-scoped role assignments. Direct Deny
+    /// permissions join the explicit-deny path and always take precedence.
+    pub fn with_permissions(
+        version: i64,
+        ability: R::Ability,
+        rules: Vec<Rule<R>>,
+        catalog: PermissionCatalog<R>,
+        capacity: usize,
+    ) -> laravel::Result<Self> {
+        Self::build(version, ability, rules, Some(catalog), capacity)
+    }
+
+    fn build(
+        version: i64,
+        ability: R::Ability,
+        rules: Vec<Rule<R>>,
+        permissions: Option<PermissionCatalog<R>>,
         capacity: usize,
     ) -> laravel::Result<Self> {
         if version <= 0 || !(1..=4096).contains(&capacity) {
@@ -122,6 +147,7 @@ impl<R: Resource> VersionedPolicy<R> {
             version,
             ability,
             policy,
+            permissions,
             capacity,
             cache: Mutex::new(VecDeque::new()),
         })
@@ -152,7 +178,14 @@ impl<R: Resource> VersionedPolicy<R> {
         let plan = match cached {
             Some(plan) => plan,
             None => {
-                let plan = Arc::new(self.policy.bind(context, self.ability));
+                let bound = match &self.permissions {
+                    Some(catalog) => {
+                        self.policy
+                            .bind_with_permissions(context, self.ability, catalog)
+                    }
+                    None => self.policy.bind(context, self.ability),
+                };
+                let plan = Arc::new(bound);
                 // A poisoned or unavailable local cache is a performance loss,
                 // never a reason to use an unchecked or stale plan.
                 if let Ok(mut cache) = self.cache.lock()

@@ -12,3 +12,12 @@ MSRV 1.89, reviewed installed manifest; full transitive audit still pending).
 Laravel 0.1.5 native UUID binding and Decode verified in installed source and
 PostgreSQL 18.7 integration. Core-only builds do not require Laravel.
 Migration 000002 requires a coordinated upgrade; see DATA-MODEL.md.
+
+
+Phase E API: `PermissionCatalog<R>` maps typed abilities to immutable keys;
+`VersionedPolicy::with_permissions` adds tenant-scoped permission predicates.
+`RbacStore<R>` manages roles and assignments/direct permissions. Migration
+000003 creates tenant-qualified RBAC tables and requires 000001/000002 first.
+The package currently supports PostgreSQL and native correlated EXISTS.
+Direct/role permission checks require the versioned SQL path; row-only Rust
+evaluation reports Indeterminate for unresolved permission nodes.

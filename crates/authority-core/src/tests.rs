@@ -312,3 +312,50 @@ fn uuid_context_and_resource_id() {
     assert_ne!(1_i64.revision_key(), tenant.revision_key());
     assert_eq!(ResourceId::<UuidFile>::new(id).value(), id);
 }
+
+#[test]
+fn permission_catalog_is_validated_and_row_evaluation_stays_indeterminate() {
+    let catalog =
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.view")]).unwrap();
+    assert_eq!(catalog.key_for(Ability::View), Some("files.view"));
+    assert!(
+        PermissionCatalog::<File>::new(vec![
+            Permission::new(Ability::View, "files.view"),
+            Permission::new(Ability::View, "files.read"),
+        ])
+        .is_err()
+    );
+    assert!(
+        PermissionCatalog::<File>::new(vec![
+            Permission::new(Ability::View, "files.view"),
+            Permission::new(Ability::Delete, "files.view"),
+        ])
+        .is_err()
+    );
+    assert!(
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files..view"),])
+            .is_err()
+    );
+
+    let policy = ValidatedPolicy::new(vec![Rule {
+        ability: Ability::View,
+        effect: Effect::Deny,
+        when: Expr::Eq("locked", Operand::Literal(Value::Boolean(true))),
+    }])
+    .unwrap();
+    let plan = policy.bind_with_permissions(&context(), Ability::View, &catalog);
+    assert_eq!(plan.check(&row(1, 7, true)), Decision::Denied);
+    assert_eq!(plan.explain(&row(1, 7, true)).reason, Reason::ExplicitDeny);
+    assert_eq!(plan.check(&row(1, 7, false)), Decision::Indeterminate);
+    assert_eq!(
+        plan.explain(&row(1, 7, false)).reason,
+        Reason::ExternalAuthorizationRequired
+    );
+    let required = ValidatedPolicy::new(vec![Rule::require(Ability::View, OWNER.eq(99))]).unwrap();
+    let required_plan = required.bind_with_permissions(&context(), Ability::View, &catalog);
+    assert_eq!(
+        required_plan.explain(&row(1, 7, false)).reason,
+        Reason::RequiredConstraint
+    );
+    assert_eq!(plan.check(&row(2, 7, false)), Decision::Denied);
+}

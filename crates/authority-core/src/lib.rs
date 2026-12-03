@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 use std::{collections::BTreeMap, marker::PhantomData};
 mod identity;
+mod permissions;
 mod typed;
 pub use identity::*;
+pub use permissions::*;
 pub use typed::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub trait Resource: 'static {
     type Tenant: Identifier;
     type Principal: Identifier;
     const TABLE: &'static str;
+    /// Stable authorization namespace; defaults to the physical table name.
+    const AUTHORITY_KEY: &'static str = Self::TABLE;
     const TENANT_FIELD: &'static str;
     const ID_FIELD: &'static str = "id";
     const FIELDS: &'static [Field];
@@ -137,6 +141,7 @@ pub enum Reason {
     ExplicitDeny,
     RequiredConstraint,
     NoApplicableAllow,
+    ExternalAuthorizationRequired,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Explanation {
@@ -148,6 +153,19 @@ pub enum BoundOperand {
     Value(Value),
     Field(&'static str),
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionEffect {
+    Allow,
+    Deny,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionCheck {
+    pub tenant_key: String,
+    pub principal_key: String,
+    pub resource_key: &'static str,
+    pub permission_key: &'static str,
+    pub effect: PermissionEffect,
+}
 /// Read-only access to the validated and context-bound relational representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Predicate {
@@ -157,6 +175,7 @@ pub enum Predicate {
     Any(Vec<Predicate>),
     Not(Box<Predicate>),
     Required(&'static str, Kind),
+    Permission(PermissionCheck),
 }
 pub struct Plan<R: Resource> {
     predicate: Predicate,
@@ -172,6 +191,20 @@ impl<R: Resource> Plan<R> {
     pub fn predicate(&self) -> &Predicate {
         &self.predicate
     }
+    fn rebuild_predicate(&mut self) {
+        let mut clauses: Vec<_> = self
+            .required
+            .iter()
+            .map(|(n, k)| Predicate::Required(n, *k))
+            .collect();
+        clauses.extend([
+            self.boundary.clone(),
+            self.allow.clone(),
+            negate(self.deny.clone()),
+            self.constraints.clone(),
+        ]);
+        self.predicate = normalize_group(clauses, true);
+    }
     pub fn check(&self, row: &Row) -> Decision {
         self.explain(row).decision
     }
@@ -182,23 +215,41 @@ impl<R: Resource> Plan<R> {
             .any(|(name, kind)| row.get(name).is_none_or(|v| v.kind() != *kind))
         {
             (Decision::Indeterminate, Reason::MissingOrInvalidAttribute)
-        } else if !evaluate(&self.boundary, row) {
-            (Decision::Denied, Reason::TenantBoundary)
-        } else if evaluate(&self.deny, row) {
-            (Decision::Denied, Reason::ExplicitDeny)
-        } else if !evaluate(&self.constraints, row) {
-            (Decision::Denied, Reason::RequiredConstraint)
-        } else if !evaluate(&self.allow, row) {
-            (Decision::Denied, Reason::NoApplicableAllow)
         } else {
-            (Decision::Allowed, Reason::Allowed)
+            match evaluate(&self.boundary, row) {
+                Some(false) => (Decision::Denied, Reason::TenantBoundary),
+                None => (Decision::Indeterminate, Reason::MissingOrInvalidAttribute),
+                Some(true) => {
+                    let deny = evaluate(&self.deny, row);
+                    let constraints = evaluate(&self.constraints, row);
+                    if deny == Some(true) {
+                        (Decision::Denied, Reason::ExplicitDeny)
+                    } else if constraints == Some(false) {
+                        (Decision::Denied, Reason::RequiredConstraint)
+                    } else if deny.is_none() || constraints.is_none() {
+                        (
+                            Decision::Indeterminate,
+                            Reason::ExternalAuthorizationRequired,
+                        )
+                    } else {
+                        match evaluate(&self.allow, row) {
+                            Some(true) => (Decision::Allowed, Reason::Allowed),
+                            Some(false) => (Decision::Denied, Reason::NoApplicableAllow),
+                            None => (
+                                Decision::Indeterminate,
+                                Reason::ExternalAuthorizationRequired,
+                            ),
+                        }
+                    }
+                }
+            }
         };
         Explanation { decision, reason }
     }
 }
-fn evaluate(p: &Predicate, row: &Row) -> bool {
+fn evaluate(p: &Predicate, row: &Row) -> Option<bool> {
     match p {
-        Predicate::Constant(v) => *v,
+        Predicate::Constant(v) => Some(*v),
         Predicate::Compare(n, op, rhs) => {
             let right = match rhs {
                 BoundOperand::Value(v) => Some(*v),
@@ -207,12 +258,33 @@ fn evaluate(p: &Predicate, row: &Row) -> bool {
             row.get(n)
                 .copied()
                 .zip(right)
-                .is_some_and(|(l, r)| op.evaluate(l, r))
+                .map(|(l, r)| op.evaluate(l, r))
         }
-        Predicate::All(ps) => ps.iter().all(|p| evaluate(p, row)),
-        Predicate::Any(ps) => ps.iter().any(|p| evaluate(p, row)),
-        Predicate::Not(p) => !evaluate(p, row),
-        Predicate::Required(n, k) => row.get(n).is_some_and(|v| v.kind() == *k),
+        Predicate::All(ps) => {
+            let mut unknown = false;
+            for p in ps {
+                match evaluate(p, row) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => unknown = true,
+                }
+            }
+            if unknown { None } else { Some(true) }
+        }
+        Predicate::Any(ps) => {
+            let mut unknown = false;
+            for p in ps {
+                match evaluate(p, row) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+            if unknown { None } else { Some(false) }
+        }
+        Predicate::Not(p) => evaluate(p, row).map(|value| !value),
+        Predicate::Required(n, k) => Some(row.get(n).is_some_and(|v| v.kind() == *k)),
+        Predicate::Permission(_) => None,
     }
 }
 fn identifier(s: &str) -> bool {
@@ -331,6 +403,42 @@ impl<R: Resource> ValidatedPolicy<R> {
     pub fn bind(&self, ctx: &ResourceContext<R>, ability: R::Ability) -> Plan<R> {
         bind_rules(ctx, ability, &self.rules, &self.schema)
     }
+    /// Bind static ABAC rules and tenant-scoped direct/RBAC permissions into
+    /// the same normalized predicate. The row evaluator reports Indeterminate
+    /// for database-backed permission nodes; PostgreSQL resolves them.
+    pub fn bind_with_permissions(
+        &self,
+        ctx: &ResourceContext<R>,
+        ability: R::Ability,
+        catalog: &PermissionCatalog<R>,
+    ) -> Plan<R> {
+        let mut plan = self.bind(ctx, ability);
+        if let Some(permission_key) = catalog.key_for(ability) {
+            let scope = |effect| PermissionCheck {
+                tenant_key: ctx.tenant().0.revision_key(),
+                principal_key: ctx.principal().0.revision_key(),
+                resource_key: R::AUTHORITY_KEY,
+                permission_key,
+                effect,
+            };
+            plan.allow = normalize_group(
+                vec![
+                    plan.allow,
+                    Predicate::Permission(scope(PermissionEffect::Allow)),
+                ],
+                false,
+            );
+            plan.deny = normalize_group(
+                vec![
+                    plan.deny,
+                    Predicate::Permission(scope(PermissionEffect::Deny)),
+                ],
+                false,
+            );
+            plan.rebuild_predicate();
+        }
+        plan
+    }
 }
 /// Validate and bind a static policy set. Prefer ValidatedPolicy for reuse.
 ///
@@ -376,25 +484,17 @@ fn bind_rules<R: Resource>(
     let allow = normalize_group(allows, false);
     let deny = normalize_group(denies, false);
     let constraints = normalize_group(constraints, true);
-    let mut clauses: Vec<_> = required
-        .iter()
-        .map(|(n, k)| Predicate::Required(n, *k))
-        .collect();
-    clauses.extend([
-        boundary.clone(),
-        allow.clone(),
-        negate(deny.clone()),
-        constraints.clone(),
-    ]);
-    Plan {
-        predicate: normalize_group(clauses, true),
+    let mut plan = Plan {
+        predicate: Predicate::Constant(false),
         required,
         boundary,
         allow,
         deny,
         constraints,
         _resource: PhantomData,
-    }
+    };
+    plan.rebuild_predicate();
+    plan
 }
 // Normalization happens AFTER collecting required fields: constant folding may
 // not weaken the fail-closed missing/null contract.

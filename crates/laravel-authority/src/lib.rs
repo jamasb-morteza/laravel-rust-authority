@@ -3,6 +3,7 @@
 pub use authority_core::*;
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{
-    Authority, AuthorityServiceProvider, AuthorizedQuery, RevisionStore, VersionedPolicy, query,
+    Authority, AuthorityServiceProvider, AuthorizedQuery, RbacStore, RevisionStore, RoleId,
+    VersionedPolicy, query,
 };
 pub use authority_relational::ReadScope;
