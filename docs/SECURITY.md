@@ -121,3 +121,13 @@ fencing. Authentication method is a trusted host assertion, not credential
 verification; never construct evidence or choose method/actor from request
 claims. Host session/membership validity and revision discipline remain
 mandatory. See IDENTITY-LIFECYCLE.md.
+
+
+Runtime manifests are optional and bounded before AST construction.
+Physical columns and typed ability slots resolve only through host-owned
+Resource/DynamicResource contracts. Publish prepared manifests atomically
+under expected-version and existing revision/audit locks; immutable
+history cannot be rewritten by package operations. Current writer load
+compares exact backing contract and recompiles, and queries are bound
+to the exact boundary and release. Source and historical inspection are
+privileged host configuration; never put credentials in manifests.

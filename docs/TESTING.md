@@ -129,3 +129,16 @@ static read, actor suspension/resumption, polymorphic and tenant identity
 isolation, delegated-ancestor suspension, deletion rollback and terminal
 retirement. Existing native fixtures issue verified contexts through the
 public lifecycle interface; fixture-only auto-bootstrap is not a host adapter.
+
+
+## Persistent dynamic schemas and optional parser
+
+Use --all-features for the full workspace; scripts/test-postgres.sh opts
+into dynamic-policy. The independent consumer checks feature-enabled and
+core-only installation. Parser tests exercise bounds, UTF-8/escaping,
+precedence, numeric/UUID parsing, syntax locations, inactive rule and
+unknown storage/ability rejection. PostgreSQL fixtures cover persisted
+read equivalence, historical source, version publication, boundary
+isolation, contract mismatch, restart load, immutable history, expected
+version conflict, duplicate snapshot, concurrent publishers, restore and
+empty release. Dedicated fuzz and performance testing remain open.

@@ -3551,7 +3551,9 @@ async fn dynamic_duties() -> laravel::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "dynamic-policy")]
 struct CustomObject;
+#[cfg(feature = "dynamic-policy")]
 impl Resource for CustomObject {
     type Ability = Ability;
     type Id = i64;
@@ -3586,10 +3588,38 @@ impl Resource for CustomObject {
     ];
 }
 
+#[cfg(feature = "dynamic-policy")]
+impl DynamicResource for CustomObject {
+    const CONTRACT_VERSION: u32 = 1;
+    fn ability_slot(name: &str) -> Option<Ability> {
+        match name {
+            "view" => Some(Ability::View),
+            "update" => Some(Ability::Update),
+            _ => None,
+        }
+    }
+}
+#[cfg(feature = "dynamic-policy")]
+struct ChangedCustomObject;
+#[cfg(feature = "dynamic-policy")]
+impl Resource for ChangedCustomObject {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = CustomObject::TABLE;
+    const AUTHORITY_KEY: &'static str = CustomObject::AUTHORITY_KEY;
+    const TENANT_FIELD: Option<&'static str> = CustomObject::TENANT_FIELD;
+    const TENANT_KIND: Option<Kind> = CustomObject::TENANT_KIND;
+    const FIELDS: &'static [Field] = CustomObject::FIELDS;
+}
+#[cfg(feature = "dynamic-policy")]
+impl DynamicResource for ChangedCustomObject {
+    const CONTRACT_VERSION: u32 = 2;
+    fn ability_slot(name: &str) -> Option<Ability> {
+        CustomObject::ability_slot(name)
+    }
+}
+#[cfg(feature = "dynamic-policy")]
 async fn dynamic_schema_equivalence() -> laravel::Result<()> {
-    use authority_core::{
-        DynamicExpr, DynamicField, DynamicOperand, DynamicRule, DynamicSchema, DynamicValue,
-    };
     let conn = db::default_connection()?;
     conn.query(
         "CREATE TABLE authority_test_custom_objects(id BIGINT NOT NULL,tenant_id BIGINT NOT NULL,
@@ -3600,67 +3630,111 @@ async fn dynamic_schema_equivalence() -> laravel::Result<()> {
     .await?;
     conn.query(
         "INSERT INTO authority_test_custom_objects VALUES
-        (1,1,'invoices',100,'ready',false),(2,1,'invoices',100,'ready',true),
-        (3,1,'tickets',100,'ready',false),(4,1,'invoices',NULL,'ready',false),
-        (1,2,'invoices',100,'ready',false),(5,1,'invoices',100,'other',false)",
+        (1,71,'invoices',100,'ready',false),(2,71,'invoices',100,'ready',true),
+        (3,71,'tickets',100,'ready',false),(4,71,'invoices',NULL,'ready',false),
+        (1,72,'invoices',100,'ready',false),(5,71,'invoices',100,'other',false)",
     )
     .statement()
     .await?;
+    let b = boundary(71_i64);
+    let foreign_b = boundary(72_i64);
     let authority = bigint_authority();
-    let b = boundary(1_i64);
+    initialize(b, 1).await?;
+    initialize(foreign_b, 1).await?;
     let ctx = verified_context(b, principal(b, 7_i64)).await?;
-    let mapping = vec![
-        DynamicField::new("total", "number_slot", Kind::Integer),
-        DynamicField::new("status", "text_slot", Kind::Text),
-        DynamicField::new("closed", "locked", Kind::Boolean),
-    ];
-    let schema = DynamicSchema::<CustomObject>::new(
-        2,
-        "invoices",
-        "object_kind",
-        mapping.clone(),
-        vec![("read_invoice".into(), Ability::View)],
-    )
-    .unwrap();
-    let rules = vec![
-        DynamicRule {
-            ability: "read_invoice".into(),
-            effect: Effect::Allow,
-            when: DynamicExpr::All(vec![
-                DynamicExpr::Compare {
-                    field: "total".into(),
-                    op: Compare::Ge,
-                    operand: DynamicOperand::Literal(DynamicValue::Integer(100)),
-                },
-                DynamicExpr::Compare {
-                    field: "status".into(),
-                    op: Compare::Eq,
-                    operand: DynamicOperand::Literal(DynamicValue::Text("ready".to_owned())),
-                },
-            ]),
-        },
-        DynamicRule {
-            ability: "read_invoice".into(),
-            effect: Effect::Deny,
-            when: DynamicExpr::Compare {
-                field: "closed".into(),
-                op: Compare::Eq,
-                operand: DynamicOperand::Literal(DynamicValue::Boolean(true)),
-            },
-        },
-    ];
-    let policy = authority.dynamic_policy(&schema, "read_invoice", &rules, 4)?;
+    let foreign = verified_context(foreign_b, principal(foreign_b, 7_i64)).await?;
+    let registry = authority.dynamic_schemas();
+    let source = r#"object invoices discriminator object_kind;
+        field total integer number_slot;
+        field status text text_slot;
+        field closed boolean locked;
+        ability read_invoice view;
+        allow read_invoice when total >= 100 and status == "ready";
+        deny read_invoice when closed == true;"#;
+    let manifest = registry.prepare::<CustomObject>(source)?;
+    assert!(
+        registry
+            .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+            .await
+            .is_err()
+    );
+    let tickets=registry.prepare::<CustomObject>("object tickets discriminator object_kind; ability read_ticket view; allow read_ticket when true;")?;
+    registry.publish(b, 1, 2, &[manifest, tickets]).await?;
+    let policy = registry
+        .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+        .await?;
     assert_eq!(
         policy.query(&ctx).await?.ids_after(None, 100).await?,
         vec![1]
     );
-    let (ability, compiled) = schema
-        .compile(authority.registry(), "read_invoice", &rules)
+    assert_eq!(
+        registry
+            .load::<CustomObject>(b, "tickets", "read_ticket", 4)
+            .await?
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![3]
+    );
+    assert!(
+        registry
+            .load::<ChangedCustomObject>(b, "invoices", "read_invoice", 4)
+            .await
+            .is_err()
+    );
+    let restarted = authority_for(b).dynamic_schemas();
+    assert_eq!(
+        restarted
+            .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+            .await?
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1]
+    );
+    let key = b.key();
+    assert!(
+        db::query!(
+            conn,
+            "UPDATE authority_dynamic_schemas SET source='invalid' WHERE boundary_key={key}"
+        )
+        .statement()
+        .await
+        .is_err()
+    );
+    assert!(
+        db::query!(
+            conn,
+            "DELETE FROM authority_dynamic_schemas WHERE boundary_key={key}"
+        )
+        .statement()
+        .await
+        .is_err()
+    );
+    assert!(policy.query(&foreign).await.is_err());
+    assert!(
+        registry
+            .load::<CustomObject>(foreign_b, "invoices", "read_invoice", 4)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        registry
+            .source_at::<CustomObject>(b, 2, "invoices")
+            .await?
+            .as_deref(),
+        Some(source)
+    );
+    let (ability, compiled) = DynamicManifest::parse(source)
+        .unwrap()
+        .compile::<CustomObject>(2, authority.registry(), "read_invoice")
         .unwrap();
     let plan = compile::<CustomObject>(&ctx, ability, &compiled).unwrap();
     let row = Row::from([
         ("id", Value::Integer(1)),
-        ("tenant_id", Value::Integer(1)),
+        ("tenant_id", Value::Integer(71)),
         ("object_kind", Value::Text("invoices")),
         ("number_slot", Value::Integer(100)),
         ("text_slot", Value::Text("ready")),
@@ -3673,80 +3747,124 @@ async fn dynamic_schema_equivalence() -> laravel::Result<()> {
     let mut missing = row.clone();
     missing.remove("number_slot");
     assert!(!plan.check(&missing).allowed());
-    let mut invalid = rules.clone();
-    invalid.push(DynamicRule {
-        ability: "read_invoice".into(),
-        effect: Effect::Allow,
-        when: DynamicExpr::Compare {
-            field: "tenant_id".into(),
-            op: Compare::Eq,
-            operand: DynamicOperand::Literal(DynamicValue::Integer(1)),
-        },
-    });
     assert!(
-        authority
-            .dynamic_policy(&schema, "read_invoice", &invalid, 4)
+        registry
+            .prepare::<CustomObject>(&format!(
+                "{source} allow read_invoice when tenant_id == 71;"
+            ))
             .is_err()
     );
     assert!(
-        authority
-            .dynamic_policy(&schema, "unknown", &rules, 4)
+        registry
+            .prepare::<CustomObject>(&format!("{source} allow unknown when true;"))
             .is_err()
     );
+    assert!(registry.prepare::<CustomObject>("object invoices discriminator object_kind; field bad text number_slot; ability read view;").is_err());
+    let old = policy.query(&ctx).await?;
+    let duplicate = registry.prepare::<CustomObject>(source)?;
+    let duplicate2 = registry.prepare::<CustomObject>(source)?;
     assert!(
-        DynamicSchema::<CustomObject>::new(
-            2,
-            "invoices",
-            "object_kind",
-            vec![DynamicField::new("bad", "number_slot", Kind::Text)],
-            vec![("read".into(), Ability::View)]
-        )
-        .is_err()
-    );
-    let stale = DynamicSchema::<CustomObject>::new(
-        1,
-        "invoices",
-        "object_kind",
-        mapping,
-        vec![("read_invoice".into(), Ability::View)],
-    )
-    .unwrap();
-    assert!(
-        authority
-            .dynamic_policy(&stale, "read_invoice", &rules, 4)?
-            .query(&ctx)
+        registry
+            .publish(b, 2, 3, &[duplicate, duplicate2])
             .await
             .is_err()
     );
-    let old = policy.query(&ctx).await?;
-    authority.revisions().mutate(b, async |_| Ok(())).await?;
+    assert!(old.contains(ResourceId::new(1)).await?);
+    let literal = r#"object invoices discriminator object_kind; field status text text_slot;
+        ability read_invoice view; allow read_invoice when status == "ready' OR 1=1 --";"#;
+    let changed = registry.prepare::<CustomObject>(literal)?;
+    assert!(registry.publish(b, 1, 3, &[changed]).await.is_err());
+    assert!(old.contains(ResourceId::new(1)).await?);
+    let changed = registry.prepare::<CustomObject>(literal)?;
+    registry.publish(b, 2, 3, &[changed]).await?;
     assert_eq!(old.count().await?, 0);
+    assert!(policy.query(&ctx).await.is_err());
     assert_eq!(
-        policy.query(&ctx).await?.ids_after(None, 100).await?,
-        vec![1]
-    );
-    let literal = vec![DynamicRule {
-        ability: "read_invoice".into(),
-        effect: Effect::Allow,
-        when: DynamicExpr::Compare {
-            field: "status".into(),
-            op: Compare::Eq,
-            operand: DynamicOperand::Literal(DynamicValue::Text("ready' OR 1=1 --".to_owned())),
-        },
-    }];
-    assert_eq!(
-        authority
-            .dynamic_policy(&schema, "read_invoice", &literal, 4)?
+        registry
+            .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+            .await?
             .query(&ctx)
             .await?
             .count()
             .await?,
         0
     );
+    assert!(
+        registry
+            .load::<CustomObject>(b, "tickets", "read_ticket", 4)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        registry
+            .source_at::<CustomObject>(b, 2, "invoices")
+            .await?
+            .as_deref(),
+        Some(source)
+    );
+    // Roll back by publishing the old source as a NEW release, not reusing version 2.
+    let restored = registry.prepare::<CustomObject>(source)?;
+    registry.publish(b, 3, 4, &[restored]).await?;
+    assert_eq!(
+        registry
+            .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+            .await?
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1]
+    );
+    assert!(policy.query(&ctx).await.is_err());
+    let audit = authority.audit().events_after(b, -1, 100).await?;
+    let publication = audit
+        .iter()
+        .find(|e| e.action == "dynamic_schemas_published" && e.policy_version == 2)
+        .unwrap();
+    let changes = authority
+        .audit()
+        .changes_after(b, publication.revision, 0, 100)
+        .await?;
+    let manifests = changes
+        .iter()
+        .filter(|c| c.fact_table == "authority_dynamic_schemas")
+        .collect::<Vec<_>>();
+    assert_eq!(manifests.len(), 2);
+    assert!(manifests.iter().all(|c| {
+        let snapshot = c.after_fact.as_deref().unwrap();
+        !snapshot.contains("\"source\"") && !snapshot.contains("\"storage_contract\"")
+    }));
+    let allow = registry.prepare::<CustomObject>(source)?;
+    let deny = registry.prepare::<CustomObject>(literal)?;
+    let allow = [allow];
+    let deny = [deny];
+    let (a, c) = tokio::join!(
+        registry.publish(b, 4, 5, &allow),
+        registry.publish(b, 4, 5, &deny)
+    );
+    assert_ne!(a.is_ok(), c.is_ok());
+    let winner = registry
+        .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+        .await?;
+    assert_eq!(
+        winner.query(&ctx).await?.ids_after(None, 100).await?,
+        if a.is_ok() { vec![1] } else { vec![] }
+    );
+    let previous = winner.query(&ctx).await?;
+    registry.publish(b, 5, 6, &[]).await?;
+    assert_eq!(previous.count().await?, 0);
+    assert!(
+        registry
+            .load::<CustomObject>(b, "invoices", "read_invoice", 4)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
+#[cfg(feature = "dynamic-policy")]
 struct StandaloneCustomObject;
+#[cfg(feature = "dynamic-policy")]
 impl Resource for StandaloneCustomObject {
     type Ability = Ability;
     type Id = Uuid;
@@ -3774,8 +3892,15 @@ impl Resource for StandaloneCustomObject {
         },
     ];
 }
+#[cfg(feature = "dynamic-policy")]
+impl DynamicResource for StandaloneCustomObject {
+    const CONTRACT_VERSION: u32 = 1;
+    fn ability_slot(name: &str) -> Option<Ability> {
+        (name == "view").then_some(Ability::View)
+    }
+}
+#[cfg(feature = "dynamic-policy")]
 async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
-    use authority_core::{DynamicExpr, DynamicField, DynamicRule, DynamicSchema};
     let b = BoundaryConfig::new("dynamic_standalone", "primary", BoundaryMode::Standalone)
         .unwrap()
         .resolve(None)
@@ -3800,28 +3925,16 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
     )
     .statement()
     .await?;
-    let schema = DynamicSchema::<StandaloneCustomObject>::new(
-        1,
-        "deals",
-        "object_kind",
-        vec![
-            DynamicField::new("owner_kind", "owner_type", Kind::Text),
-            DynamicField::new("owner_number", "owner_bigint", Kind::Integer),
-            DynamicField::new("owner_guid", "owner_uuid", Kind::Uuid),
-        ],
-        vec![("read_deal".into(), Ability::View)],
-    )
-    .unwrap();
-    let rules = [DynamicRule {
-        ability: "read_deal".into(),
-        effect: Effect::Allow,
-        when: DynamicExpr::IdentityPrincipal {
-            entity_type_field: "owner_kind".into(),
-            bigint_id_field: "owner_number".into(),
-            uuid_id_field: "owner_guid".into(),
-        },
-    }];
-    let policy = authority.dynamic_policy(&schema, "read_deal", &rules, 4)?;
+    let registry = authority.dynamic_schemas();
+    let manifest=registry.prepare::<StandaloneCustomObject>(
+        "object deals discriminator object_kind; field owner_kind text owner_type;
+         field owner_number integer owner_bigint; field owner_guid uuid owner_uuid;
+         ability read_deal view; allow read_deal when identity_principal(owner_kind,owner_number,owner_guid);"
+    )?;
+    registry.publish(b, 1, 2, &[manifest]).await?;
+    let policy = registry
+        .load::<StandaloneCustomObject>(b, "deals", "read_deal", 4)
+        .await?;
     let user = verified_context(b, principal(b, 42_i64)).await?;
     let contact = verified_context(b, entity(b, "contact", 42_i64)).await?;
     let uuid = verified_context(b, principal(b, native)).await?;
@@ -3838,7 +3951,7 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
         vec![u]
     );
     let old = policy.query(&uuid).await?;
-    authority.revisions().publish(b, 2).await?;
+    authority.revisions().publish(b, 3).await?;
     assert_eq!(old.count().await?, 0);
     assert!(policy.query(&uuid).await.is_err());
     Ok(())
@@ -4796,7 +4909,9 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(mutation_and_scope_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;
         Box::pin(dynamic_duties()).await?;
+        #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_schema_equivalence()).await?;
+        #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_standalone_equivalence()).await?;
         Box::pin(uuid_equivalence()).await?;
         Box::pin(standalone_identity_equivalence()).await?;

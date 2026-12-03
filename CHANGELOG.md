@@ -48,3 +48,8 @@
   constraints, generation fencing and context-aware compiled-plan cache.
 - Explicit enrollment, rotation, acting suspension/resumption and terminal
   retirement with shared transactional cleanup, audit and native resource fence.
+
+- Optional bounded dynamic manifest language, syntax diagnostics and
+  shared typed schema validation.
+- Immutable persistent dynamic release registry, exact backing contract,
+  expected-version atomic publication, history and current writer load.

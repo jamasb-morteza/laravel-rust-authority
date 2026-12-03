@@ -9,12 +9,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo check --workspace --locked
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo check --workspace --all-features --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
       - run: cargo test -p laravel-authority --no-default-features --locked
       - run: scripts/test-consumer.sh
-      - run: cargo doc --workspace --no-deps --locked
+      - run: cargo doc --workspace --all-features --no-deps --locked
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
       - run: scripts/test-postgres.sh

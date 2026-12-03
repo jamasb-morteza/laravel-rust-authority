@@ -14,8 +14,9 @@ edition = "2024"
 publish = false
 [workspace]
 [features]
-default = ["laravel"]
+default = ["laravel", "dynamic-policy"]
 laravel = ["laravel-authority/laravel"]
+dynamic-policy = ["laravel-authority/dynamic-policy"]
 [dependencies]
 laravel-authority = { path = "$root/crates/laravel-authority", default-features = false }
 [profile.dev]

@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Persistent dynamic schema registry, arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, general transitions/typestate, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -246,3 +246,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   Rich contextual attributes, represented actors, per-session revocation,
   provider-specific adapters and independent security/performance review
   remain pending. Next: persistent dynamic schema registry and parser.
+
+## Published dynamic schema registry and parser (2026-12-04)
+
+- AUTH-F04: immutable complete dynamic release snapshots in PostgreSQL,
+  prepared typed manifests, exact backing contract/version comparison,
+  expected-version publication under existing revision/audit transaction,
+  writer-only current load and historical source inspection. No implicit
+  carry-forward or same-version rewrite; restore under a new version.
+  Standalone and shared database tenancy. Arbitrary physical storage,
+  JSON/EAV, dynamic object-specific facts and dynamic fields/mutations remain.
+- AUTH-H05: optional dynamic-policy feature, bounded UTF-8 manifest parser
+  with declarations, boolean precedence, typed literals, comparisons and
+  polymorphic ownership; same DynamicSchema/ValidatedPolicy/IR. No SQL,
+  executable policy input or extra dependency. Fuzz testing and broader
+  expression syntax remain open.
+- AUTH-H06: initial syntax error category, byte offset and line/column,
+  semantic schema/ability/policy validation categories. Full semantic
+  source spans, richer diagnostics and impact tooling remain pending.
+- AUTH-I04: immutable published source history and monotonic restore for
+  dynamic definitions. Static release content registry and independent
+  schema evolution/migration remain pending.
+- See DYNAMIC-SCHEMAS.md and ADR 0017. Next: advanced state transitions
+  (AUTH-F08), then dynamic object-specific permission and field policies.

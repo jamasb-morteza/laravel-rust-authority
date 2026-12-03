@@ -198,6 +198,16 @@ only the exact polymorphic identity and rechecks both constraints.
 Standalone and optional tenancy are supported. See
 docs/ORGANIZATIONAL-AND-TARGET-SCOPES.md for host contracts and limits.
 
+## Persistent runtime policy schemas (optional)
+
+Enable Cargo feature dynamic-policy for the bounded text manifest parser
+and native registry. Declare host-backed Resource and DynamicResource
+ability slots, prepare each logical object, publish a complete immutable
+versioned snapshot, then load the current object policy through
+Authority::dynamic_schemas(). History, release CAS, backing contract,
+revision fencing and audit use the authoritative PostgreSQL transaction.
+No parser dependency in the default build. See docs/DYNAMIC-SCHEMAS.md.
+
 ## Verification
 
 ~~~sh

@@ -15,4 +15,4 @@ port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); pr
 initdb -D "$tmp/db" -U authority_test --auth-local=trust --auth-host=scram-sha-256 --pwfile="$tmp/password" --no-locale >/dev/null
 pg_ctl -D "$tmp/db" -l "$tmp/log" -o "-h 127.0.0.1 -p $port -k $tmp" -w start >/dev/null
 export AUTHORITY_TEST_DATABASE_URL="postgresql://authority_test:$password@127.0.0.1:$port/postgres"
-cargo test --locked -p authority-laravel --test postgres -- --ignored
+cargo test --locked -p authority-laravel --features dynamic-policy --test postgres -- --ignored

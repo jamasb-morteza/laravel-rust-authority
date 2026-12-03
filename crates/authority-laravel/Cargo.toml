@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+dynamic-policy = ["authority-core/dynamic-policy"]
+
 [dependencies]
 authority-core.workspace = true
 authority-relational.workspace = true

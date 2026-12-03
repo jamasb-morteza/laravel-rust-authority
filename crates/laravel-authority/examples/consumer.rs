@@ -32,6 +32,13 @@ enum Ability {
     View,
     Assign,
 }
+#[cfg(feature = "dynamic-policy")]
+impl DynamicResource for Document {
+    const CONTRACT_VERSION: u32 = 1;
+    fn ability_slot(name: &str) -> Option<Ability> {
+        (name == "view").then_some(Ability::View)
+    }
+}
 impl Resource for Document {
     type Id = i64;
     type Ability = Ability;
@@ -164,29 +171,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .duties::<Document>()
             .map_err(|e| format!("{e:?}"))?;
         let _action = DutyAction::new("approve").map_err(|e| format!("{e:?}"))?;
-        let schema = DynamicSchema::<Document>::new(
-            1,
-            "custom_documents",
-            "object_kind",
-            vec![DynamicField::new("closed", "locked", Kind::Boolean)],
-            vec![("read_custom".into(), Ability::View)],
-        )?;
-        let _dynamic: DynamicPolicy<Document> = authority
-            .dynamic_policy(
-                &schema,
-                "read_custom",
-                &[DynamicRule {
-                    ability: "read_custom".into(),
-                    effect: Effect::Allow,
-                    when: DynamicExpr::Compare {
-                        field: "closed".into(),
-                        op: Compare::Eq,
-                        operand: DynamicOperand::Literal(DynamicValue::Boolean(false)),
-                    },
-                }],
-                64,
-            )
-            .map_err(|e| format!("{e:?}"))?;
+        #[cfg(feature = "dynamic-policy")]
+        {
+            let _registry = authority.dynamic_schemas();
+            let _manifest=_registry.prepare::<Document>(
+                "object custom_documents discriminator object_kind; field closed boolean locked;
+                 ability read_custom view; allow read_custom when closed == false;"
+            ).map_err(|e|format!("{e:?}"))?;
+        }
         let source = MutationPolicy::new(
             authority
                 .policy::<Document>(

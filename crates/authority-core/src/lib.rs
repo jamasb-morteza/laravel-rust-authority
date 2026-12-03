@@ -4,11 +4,15 @@
 use std::{collections::BTreeMap, marker::PhantomData};
 mod dynamic;
 mod identity;
+#[cfg(feature = "dynamic-policy")]
+mod parser;
 mod permissions;
 mod security_identity;
 mod typed;
 pub use dynamic::*;
 pub use identity::*;
+#[cfg(feature = "dynamic-policy")]
+pub use parser::*;
 pub use permissions::*;
 pub use security_identity::*;
 pub use typed::*;
@@ -486,6 +490,7 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
         "authority_boundaries"
             | "authority_entity_types"
             | "authority_identity_lifecycle"
+            | "authority_dynamic_schemas"
             | "authority_roles"
             | "authority_permissions"
             | "authority_role_permissions"

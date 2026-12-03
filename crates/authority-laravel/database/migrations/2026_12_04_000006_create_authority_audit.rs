@@ -101,6 +101,37 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     )"#).statement().await?;
     tx.query("CREATE INDEX authority_duty_history_action_idx
         ON authority_duty_history(boundary_key,resource_type,action,actor_type,actor_key,resource_key)").statement().await?;
+    tx.query(r#"CREATE TABLE authority_dynamic_schemas (
+        boundary_key TEXT COLLATE "C" NOT NULL,
+        resource_type TEXT COLLATE "C" NOT NULL,
+        object_key TEXT COLLATE "C" NOT NULL CHECK(object_key ~ '^[a-z][a-z0-9_]{0,62}$'),
+        policy_version BIGINT NOT NULL CHECK(policy_version>0),
+        published_revision BIGINT NOT NULL CHECK(published_revision>0),
+        source TEXT NOT NULL CHECK(octet_length(source) BETWEEN 1 AND 65536),
+        storage_contract TEXT NOT NULL CHECK(octet_length(storage_contract) BETWEEN 1 AND 32768),
+        PRIMARY KEY(boundary_key,resource_type,object_key,policy_version),
+        FOREIGN KEY(boundary_key,resource_type) REFERENCES authority_entity_types(boundary_key,entity_type),
+        FOREIGN KEY(boundary_key,published_revision) REFERENCES authority_audit_events(boundary_key,revision)
+    )"#).statement().await?;
+    // Only the active publication transaction can insert a manifest.
+    // Historical releases are immutable (even ordinary maintenance cannot
+    // rewrite them). Host database owners/DDL remain trusted.
+    tx.query(r#"CREATE FUNCTION authority_guard_dynamic_schema() RETURNS trigger
+    LANGUAGE plpgsql SET search_path FROM CURRENT AS $manifest$
+    BEGIN
+        IF TG_OP <> 'INSERT' THEN RAISE EXCEPTION 'Immutable dynamic schema release'; END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM authority_boundaries b
+            JOIN authority_audit_events e ON e.boundary_key=b.boundary_key AND e.revision=b.revision
+            WHERE b.boundary_key=NEW.boundary_key AND b.revision=NEW.published_revision
+            AND b.policy_version=NEW.policy_version AND e.action='dynamic_schemas_published'
+            AND e.transaction_key=pg_current_xact_id()::text
+        ) THEN RAISE EXCEPTION 'Manifest requires active publication transaction'; END IF;
+        RETURN NEW;
+    END
+    $manifest$"#).statement().await?;
+    tx.query("CREATE TRIGGER authority_guard_dynamic_schema BEFORE INSERT OR UPDATE OR DELETE
+        ON authority_dynamic_schemas FOR EACH ROW EXECUTE FUNCTION authority_guard_dynamic_schema()").statement().await?;
     // The trigger list is static and excludes derived closure and audit tables.
     tx.query(r#"DO $audit$
     DECLARE item record;
@@ -110,6 +141,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         "authority_duty_conflicts":["resource_type","first_action","second_action"],
         "authority_duty_history":["resource_type","resource_key","actor_type","actor_key","action","first_revision","last_revision"],
         "authority_identity_lifecycle":["entity_type","entity_key","generation","state"],
+        "authority_dynamic_schemas":["resource_type","object_key","policy_version","published_revision"],
         "authority_entity_types":["entity_type","id_kind","principal","actor","resource","relationship_node","delegator","delegation_recipient"],
         "authority_roles":["id","role_key","unrestricted"],
         "authority_role_entity_types":["role_id","entity_type"],

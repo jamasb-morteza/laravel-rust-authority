@@ -9,6 +9,7 @@ license.workspace = true
 [features]
 default = ["laravel"]
 laravel = ["dep:authority-laravel"]
+dynamic-policy = ["authority-core/dynamic-policy", "authority-laravel?/dynamic-policy"]
 
 [dependencies]
 authority-core.workspace = true

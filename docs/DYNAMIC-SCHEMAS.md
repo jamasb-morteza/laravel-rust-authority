@@ -1,104 +1,169 @@
-# Runtime logical object schemas and policies
+# Persistent runtime logical object schemas and policies
 
-Initial AUTH-F04 slice. Runtime logical object names, fields, ability names and
-structured rules compile into the same validated static Rule/Expr, Plan and
-native SQL lowering. No parallel authorization engine, string interning or
-leaked allocations. No SQL or executable policy input.
+AUTH-F04 / H05 initial published execution slice. Runtime logical object,
+field and ability names compile into the same validated Rule/Expr, Plan
+and native SQL lowering as static policies. No parallel policy engine,
+arbitrary SQL or runtime DDL. The pure structured DynamicSchema API
+remains available in core. Native runtime execution now loads only
+published manifests; there is no second unpersisted dynamic query route.
 
-## Trusted backing resource
+## Optional feature and host storage
 
-The host declares a Rust Resource with a native bigint/UUID ID, a non-null
-text object discriminator, optional native tenant mapping, and typed backing
-columns (e.g. flexible storage slots for CRM objects). The host owns the
-actual storage types, uniqueness of native resource IDs within the boundary,
-deterministic text equality/collation, and non-null discriminator contract.
-Never reuse the backing resource's boundary or connection with different
-storage semantics.
+Enable Cargo feature dynamic-policy on laravel-authority (with its normal
+laravel feature). Without laravel, dynamic-policy provides the parser and
+pure compiler only. Default builds do not compile the parser/registry.
+The initial package migration includes the empty registry metadata table
+in every installation. No external service or additional crate dependency.
 
-DynamicSchema::new takes a positive schema/policy release version, a runtime
-object key, the trusted backing discriminator column, field mappings and
-ability mappings. Logical names must be lowercase ASCII identifiers of at
-most 63 bytes. Each field maps to a distinct declared native column of the
-exact type; ID, tenant and discriminator cannot be remapped. Logical ability
-names map one-to-one to host-declared typed ability slots within the schema.
-At most 256 fields and 64 ability slots. Different logical objects may map
-different names to the same storage slots. Object discriminator is a mandatory
-Require predicate added for every mapped ability, not an ordinary Allow.
+Implement Resource for a host-owned backing table with native bigint/UUID
+IDs, a non-null text object discriminator, optional matching tenant column,
+and typed storage slots. Implement DynamicResource to provide stable
+ability names mapping to actual Rust ability variants. CONTRACT_VERSION
+must be positive and changed whenever the host ability mapping or backing
+storage semantics change. The publisher stores the exact deterministic
+contract: ABI label, host contract version, resource alias, table, ID and
+tenant columns/kinds and sorted declared fields/kinds. A restarted reader
+rejects mismatched contracts. Host must coordinate code/schema changes and
+new authorization releases; a contract does not introspect live DDL or
+prove the meaning of arbitrary Rust code.
 
 ~~~rust
-let schema = DynamicSchema::<CustomObject>::new(
-    version,
-    "invoices",
-    "object_kind",
-    vec![
-        DynamicField::new("total", "number_slot", Kind::Integer),
-        DynamicField::new("status", "text_slot", Kind::Text),
-    ],
-    vec![("read_invoice".into(), Ability::View)],
-)?;
-let rules = vec![DynamicRule {
-    ability: "read_invoice".into(),
-    effect: Effect::Allow,
-    when: DynamicExpr::Compare {
-        field: "total".into(),
-        op: Compare::Ge,
-        operand: DynamicOperand::Literal(DynamicValue::Integer(100)),
-    },
-}];
-let policy = authority.dynamic_policy(&schema, "read_invoice", &rules, 128)?;
+impl DynamicResource for CustomObject {
+    const CONTRACT_VERSION: u32 = 1;
+
+    fn ability_slot(name: &str) -> Option<Ability> {
+        match name {
+            "view" => Some(Ability::View),
+            "edit" => Some(Ability::Update),
+            _ => None,
+        }
+    }
+}
+~~~
+
+Logical fields must resolve to distinct declared native columns of the
+exact type. ID, tenant and discriminator cannot be remapped. Logical
+ability names map one-to-one to typed slots within an object. Mandatory
+object discrimination is a Require expression, not a removable Allow.
+Host owns storage constraints, unique native IDs per boundary, deterministic
+binary text equality, the immutable object discriminator, domain integrity
+and lifecycle. There is no arbitrary dynamic DDL, JSON/EAV adapter or
+automatic conversion of existing domain values.
+
+## Manifest language
+
+A UTF-8 manifest starts with an object declaration, then semicolon-terminated
+field/ability/rule declarations. Example:
+
+~~~text
+object invoices discriminator object_kind;
+field total integer number_slot;
+field status text text_slot;
+field closed boolean locked;
+ability read_invoice view;
+allow read_invoice when total >= 100 and status == "ready";
+deny read_invoice when closed == true;
+~~~
+
+- Names: lowercase ASCII letter followed by lowercase letters, digits or
+  underscores, up to 63 bytes. Keywords used in expression syntax are
+  reserved in those positions. Declarations are explicit; no imports,
+  comments, scripting, external calls or implicit permissions.
+- Types: integer (signed i64), boolean, text, uuid.
+- Operators: ==, !=, >=, <=, >, < (ordered comparison integer-only).
+  Boolean precedence: not, and, or; parentheses override precedence.
+- Operands: integer, true/false, double-quoted UTF-8 text, uuid("..."),
+  field(other_logical_name), principal(registered_alias), tenant.
+- Polymorphic predicates: identity_principal(type_field,bigint_field,uuid_field)
+  or morph_principal(type_field,id_field,integer) (uuid also supported).
+- Rule effects: allow, deny, require. No matching Allow means deny;
+  applicable Deny takes precedence. The shared compiler validates every
+  rule, even a rule for a different ability. Missing attributes and malformed
+  identity shapes fail closed according to the existing IR contract.
+
+Text supports escaped double quote, backslash, n/r/t; raw control characters
+and other escapes are rejected. Values are bound as native SQL parameters.
+The parser accepts at most 64 KiB of source, 256 fields, 64 ability slots,
+256 rules, 1024 parser node steps and recursion depth 28. The existing
+compiler independently caps expressions at depth 32, 1024 nodes and
+256 rules including injected object constraints. Text literals are at most
+4096 bytes. No unbounded recursion or unvalidated string-to-SQL interpolation.
+
+DynamicManifest::parse returns ParseDiagnostic with stable error category,
+byte offset, one-based line and column. Semantic errors identify invalid
+schema, ability slot or policy validation. This is initial diagnostics,
+not complete per-field/rule source spans or suggested corrections.
+Diagnostics contain no source or literal text. Treat manifests themselves
+as sensitive configuration; do not put credentials or PII in policy values.
+
+## Prepare and publish
+
+~~~rust
+let registry = authority.dynamic_schemas();
+let invoices = registry.prepare::<CustomObject>(invoice_source)?;
+let tickets = registry.prepare::<CustomObject>(ticket_source)?;
+
+// The boundary is already initialized at version 1.
+// Supply the COMPLETE desired runtime snapshot for version 2.
+registry.publish(boundary, 1, 2, &[invoices, tickets]).await?;
+
+let policy = registry.load::<CustomObject>(
+    boundary, "invoices", "read_invoice", 128,
+).await?;
 let ids = policy.query(&context).await?.ids_after(None, 100).await?;
 ~~~
 
-This is a trusted host configuration/publication seam. Never select a schema,
-field mapping or policy supplied by an untrusted request. Host stores its
-logical definitions and publishes a new immutable boundary policy version
-for every change to definitions, mappings or rules. Build from the trusted
-published release only; the package does not yet persist/compare manifests
-or reject a host reusing the same version with different definitions.
+prepare parses and validates against the immutable trusted resource and
+identity registry, including inactive rules. Its private prepared artifact
+belongs to the exact Authority registry instance and connection. Publish
+accepts prepared artifacts from different registered resource types under
+that same instance. Limit 128 manifests and 1 MiB aggregate source per
+release; duplicate resource/object pairs are rejected. Every resource
+must be registered in the selected database boundary.
 
-## Structured rules and shared validation
+The expected version is compared while the boundary revision row is
+locked. A monotonic new policy version, dependent grant invalidation,
+manifest inserts and audit commit together in one native root READ COMMITTED
+transaction. Concurrent publishers using the same expected version cannot
+both commit. Failure rolls back all inserts/version/revision. Published
+rows are insert-only and guarded by the active audited publication
+transaction; UPDATE and DELETE fail. Privileged database owners and DDL
+remain trusted. No direct writes or TRUNCATE.
 
-DynamicRule contains logical ability, Allow/Deny/Require, and a DynamicExpr.
-Supported expressions: constant, comparison, All/Any/Not, native single-kind
-polymorphic owner and bigint/UUID polymorphic owner. Operands support native
-integer, boolean, UUID, owned text, another mapped field, registered
-principal alias, or tenant. Ordered comparisons remain integer-only.
-Text literals use Arc<str> inside existing IR/plan to share immutable
-runtime values across cached bindings; SQL uses a bound owned string.
-No arbitrary physical column names from rule input, no arbitrary operators
-or functions. Unknown or invalid fields, abilities, entity types and kinds
-are rejected. Identity and tenant contracts remain those of the core;
-missing attributes and malformed polymorphic shapes fail closed.
+Each release is a complete snapshot of dynamic definitions for that
+boundary. Omitted objects become unavailable, an empty release removes
+all active dynamic definitions. There is no implicit carry-forward.
+Static policy code must also match the new global policy version.
+RevisionStore::publish without dynamic manifests makes old dynamic
+definitions inactive. Hosts with mixed static and dynamic policy must
+coordinate a common release. Restore previous source by preparing it
+again and publishing under a NEW version, never changing historical rows.
 
-All rules (including inactive abilities) pass validation. Bounds: at most
-256 rules including mandatory object constraints, 1024 expression nodes,
-depth 32, text literal <=4096 bytes without NUL. Empty groups rejected.
-A structured AST is supplied by the host; parsing untrusted input into that
-AST with bounded size/depth and source diagnostics remains AUTH-H05/H06.
+source_at::<R>(boundary, version, object) provides trusted historical
+inspection. Authorize inspection and publication in the host; neither
+method is a general request-facing schema administration API.
+Audit records release and manifest metadata, not source or storage
+contract contents. Source is retained in the immutable registry.
 
-## Read adapter and boundaries
+## Runtime reads and limitations
 
-Authority::dynamic_policy returns a read-only DynamicPolicy<R> which wraps
-the existing VersionedPolicy<R>. Query, point checks, count, keyset and batch
-operations use the same validated predicate and authoritative revision fence.
-There is no unrestricted backing-table builder. Missing or stale policy
-version fails closed; old query scopes become empty after revision change.
-Standalone and shared database tenancy use the same resource contract.
+load reads only the current authoritative release on the writer, compares
+the exact backing contract, then parses and validates it again. The loaded
+DynamicPolicy is bound to the exact boundary, logical object and ability.
+Old loaded policies and previously returned scopes fail existing version
+and revision fences after publication. Context evidence and actor lifecycle
+remain enforced. No positive access decisions are cached. Point/count,
+keyset and bounded batch all use the same validated IR.
 
-The initial adapter is ABAC/static-fact rule evaluation compiled from
-runtime definitions. It does NOT attach a backing-table-wide RBAC, ReBAC or
-GBAC catalog: that would silently share permissions across logical object
-types. Nor does it expose dynamic mutation or field projection through this
-interface. Host must keep the discriminator immutable for its resource
-lifecycle and avoid unrestricted host reads.
-
-## Remaining work
-
-Runtime-created logical objects/aliases on host-declared typed storage are
-supported. Arbitrary new physical columns/tables, JSON/EAV attribute storage,
-unbounded custom ability IDs, package-owned schema registry/version history,
-canonical serialization, policy parser/migration, dynamic object-specific
-RBAC/ReBAC/GBAC, field-specific projection/search and protected mutations
-remain pending. Host storage provisioning, schema evolution and manifest
-publication are explicit trusted responsibilities. No performance or
-independent review claim.
+This slice supports runtime logical ABAC, typed ownership, standalone and
+shared DB tenancy. It does NOT attach a backing-table-wide RBAC, ReBAC or
+GBAC catalog; doing so could share object permissions incorrectly.
+Dynamic object-specific authorization facts, dynamic field read/write
+policies, protected mutations, custom unbounded ability IDs, JSON/EAV,
+physical schema provisioning, independent schema-version migration and
+impact analysis remain pending. The host chooses how to validate/approve
+schema evolution and actual domain data migration. Parser grammar version
+is recorded in the backing contract; future format changes require explicit
+publication, not silent reinterpretation. Dedicated fuzz testing,
+performance benchmarks, semantic source spans and independent security
+review remain open.

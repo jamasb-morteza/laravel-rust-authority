@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 mod administration;
 mod audit;
 mod duties;
+#[cfg(feature = "dynamic-policy")]
 mod dynamic;
 mod fact_administration;
 mod fields;
@@ -25,7 +26,8 @@ mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use duties::{DutyAction, DutyStore};
-pub use dynamic::DynamicPolicy;
+#[cfg(feature = "dynamic-policy")]
+pub use dynamic::{DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest};
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
@@ -167,16 +169,11 @@ impl Authority {
         AuditStore::new(self.clone())
     }
 
-    /// Compile a runtime logical object's policy through the existing
-    /// versioned read path. No catalog-wide permissions on backing storage.
-    pub fn dynamic_policy<R: Resource>(
-        &self,
-        schema: &authority_core::DynamicSchema<R>,
-        ability: &str,
-        rules: &[authority_core::DynamicRule],
-        capacity: usize,
-    ) -> laravel::Result<DynamicPolicy<R>> {
-        DynamicPolicy::new(self.clone(), schema, ability, rules, capacity)
+    /// Optional persistent runtime policy registry. Publication is trusted
+    /// administrative maintenance, never a request-facing endpoint.
+    #[cfg(feature = "dynamic-policy")]
+    pub fn dynamic_schemas(&self) -> DynamicSchemaRegistry {
+        DynamicSchemaRegistry::new(self.clone())
     }
 
     pub fn duties<R: Resource>(&self) -> laravel::Result<DutyStore<R>> {

@@ -95,3 +95,12 @@ boundary. Actor enrollment is explicit; retirement is a permanent tombstone
 for any registered identity. Actor state changes and terminal retirement are
 audited with the same revision transaction. No credential or session secret
 is persisted. Non-login facts do not require actor enrollment.
+
+
+authority_dynamic_schemas stores exact boundary/resource/object/policy
+version, publication revision, bounded source and deterministic backing
+storage contract. Primary key includes release; foreign keys bind the
+resource type and historical audit event. Insert-only publication trigger
+requires the active audited transaction and version. Historical source is
+not copied into audit changes. The active release is authority_boundaries'
+policy_version; no second mutable active pointer.

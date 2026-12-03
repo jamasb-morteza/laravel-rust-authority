@@ -107,3 +107,9 @@ Protected target assignment records resource_assigned with the source
 resource identity and optional exact target_type/target_key in the
 same audit envelope. These are historical identifiers, not live model
 values, and remain excluded from the minimal native event payload.
+
+
+Dynamic schema publication emits dynamic_schemas_published and allowlisted
+manifest metadata (resource type, object key, policy version, publication
+revision). Source and backing contract are deliberately not copied into
+audit snapshots. History remains in the immutable schema registry.

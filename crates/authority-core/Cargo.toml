@@ -6,5 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+dynamic-policy = []
+
 [dependencies]
 uuid = { version = "1.29", default-features = false }

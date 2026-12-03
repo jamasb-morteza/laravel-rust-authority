@@ -17,3 +17,11 @@ Independent Cargo consumer compiles through the facade and runs core-only.
 Before first release breaking API/schema changes are permitted. Current
 initial migrations target fresh databases. Never automatically reset a host
 database; release packaging and future upgrade contracts remain planned.
+
+
+Runtime text policy support is opt-in via Cargo dynamic-policy. Without
+laravel it is a pure core parser/compiler; with laravel it includes the
+persistent registry adapter. Initial migrations include the registry table
+even when the feature is not enabled. Host DynamicResource::CONTRACT_VERSION
+and exact backing contract must match the published release. No new
+third-party dependency.

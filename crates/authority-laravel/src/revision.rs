@@ -191,25 +191,42 @@ impl RevisionStore {
         if version <= 0 {
             return Err(abort_with(500, "Invalid policy version"));
         }
-        let boundary_key = boundary.key();
-        self.mutate_recorded(boundary, AuditMeta::maintenance("policy_published"), async |tx| {
-            let published = db::query!(
-                tx,
-                "UPDATE authority_boundaries SET policy_version = {version}
-                 WHERE boundary_key = {boundary_key} AND policy_version < {version}
-                 RETURNING policy_version"
-            )
-            .scalar::<i64>()
-            .await?;
-            if published != Some(version) {
-                return Err(abort_with(409, "Policy version conflict"));
-            }
-            db::query!(tx,"UPDATE authority_resource_grants SET revoked_at=statement_timestamp()
-                WHERE boundary_key={boundary_key} AND parent_grant_id IS NOT NULL AND revoked_at IS NULL").statement().await?;
-            Ok(())
-        })
+        self.mutate_recorded(
+            boundary,
+            AuditMeta::maintenance("policy_published"),
+            async |tx| advance_policy_version(tx, boundary, None, version).await,
+        )
         .await
     }
+}
+
+/// Shared version publication and delegated-grant invalidation.
+pub(crate) async fn advance_policy_version(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    expected: Option<i64>,
+    version: i64,
+) -> laravel::Result<()> {
+    let boundary_key = boundary.key();
+    let published = db::query!(
+        tx,
+        "UPDATE authority_boundaries SET policy_version={version}
+        WHERE boundary_key={boundary_key} AND policy_version<{version}
+        AND ({expected}::bigint IS NULL OR policy_version={expected}) RETURNING policy_version"
+    )
+    .scalar::<i64>()
+    .await?;
+    if published != Some(version) {
+        return Err(abort_with(409, "Policy version conflict"));
+    }
+    db::query!(
+        tx,
+        "UPDATE authority_resource_grants SET revoked_at=statement_timestamp()
+        WHERE boundary_key={boundary_key} AND parent_grant_id IS NOT NULL AND revoked_at IS NULL"
+    )
+    .statement()
+    .await?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
