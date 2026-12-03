@@ -87,3 +87,15 @@ and type-aware cache/audit/mutation paths. Authentication alone never
 authorizes assuming another entity. Legacy records need a verified
 namespace mapping; ambiguous migrations must fail closed. No delegation
 before cross-model identity integration/security tests pass. See ADR 0009.
+
+
+## Optional tenancy requirement (P0, not implemented)
+
+Standalone use must not require a tenant model or fake tenant ID. Mode and
+boundary resolution are trusted configuration. A tenancy-enabled request
+without verified current tenant context fails closed, never falls back
+to standalone. Tenant-owned resource mappings must prove ownership;
+optional custom scopes cannot replace isolation. Cache, graph, grant,
+audit and revision keys use the complete boundary and identity. Changing
+mode/storage mapping requires coordinated validation and migration, never
+silent flattening of existing tenants. See ADR 0010 and AUTH-B10.

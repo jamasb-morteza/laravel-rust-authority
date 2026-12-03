@@ -49,3 +49,13 @@ mitigations are full typed tenant identity, stable registered aliases,
 verified actor/subject binding, explicit eligibility and graph semantics,
 revisioned lifecycle, versioned migration and cross-model tests. These
 mitigations are planned, not current implementation guarantees.
+
+
+Optional tenancy threats (AUTH-B10): missing context interpreted as global,
+dummy tenant collisions, ambiguous scope inheritance, mode confusion,
+cross-application cache leakage, unverified tenant selection and wrong
+connection routing. Required mitigations: explicit trusted mode/boundary,
+no fallback, validated ownership mappings, complete boundary-aware keys,
+verified connection/transaction routing and coordinated forward migration.
+Standalone resources need no tenant column. These are planned requirements,
+not current guarantees.

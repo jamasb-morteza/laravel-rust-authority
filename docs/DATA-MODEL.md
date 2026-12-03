@@ -100,11 +100,24 @@ this generic model. Domain lifecycle cleanup is a host obligation.
 
 Current principal keys distinguish bigint/UUID but not model type; they
 must not be used to mix User and Contact with equal IDs. ADR 0009 requires
-tenant-scoped, registered entity identities, unique by tenant + stable
-entity type + canonical typed ID. Proposed registry uses internal identity
-IDs and composite tenant FKs; native resource IDs remain queryable. Role
+boundary-qualified registered entity identities, unique by trusted boundary
++ stable entity type + canonical typed ID (ADR 0010). Proposed registry uses internal identity
+IDs and composite boundary FKs; native resource IDs remain queryable. Role
 assignments, direct permissions, direct relationship subjects, grant
 recipients, future delegation provenance and cache identities must migrate
 together. Legacy entity type mapping must be explicitly supplied and
 validated by the host; never assume User. Forward migration only, with
 coordinated policy version/revision changes and rollback tests.
+
+## Planned optional-tenancy migration (AUTH-B10)
+
+Existing tables are tenant-only historical implementation. The future
+metadata schema must represent an explicit standalone boundary without
+requiring host tenant rows, and verified tenant boundaries when tenancy is
+enabled. Use a non-null canonical boundary discriminator/key or internal
+identity with boundary-qualified foreign keys. Do not use nullable tenant
+IDs as an implicit global wildcard. Resource table mappings must allow no
+tenant column in standalone mode; tenant-owned resources still require
+authoritative ownership correlation. Coordinate forward migrations with
+AUTH-B09, preserve existing tenant facts and revisions, and never merge
+tenants by default. See ADR 0010.

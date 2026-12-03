@@ -275,9 +275,21 @@ arbitrary per-grant conditions, audit trail or automatic cleanup yet.
 Authority is not User-only. Registered entities such as users, contacts,
 employees, teams, organizations and service accounts must be eligible for
 roles, direct permissions, ABAC subject checks, relationships and grants.
-The identity contract is tenant + stable entity type + typed ID. Authentication
+The identity contract is trusted namespace + stable entity type + typed ID.
+Tenancy is optional; tenant-local IDs require verified tenant qualification. Authentication
 and acting on behalf of another entity are separate authorization concerns.
 This is accepted design, not an implemented API: do not mix model types
-using today's unqualified principal IDs. AUTH-B09 is the next mandatory
-step before delegation; see docs/adr/0009-polymorphic-security-principals.md
+using today's unqualified principal IDs. AUTH-B09 and AUTH-B10 are joint mandatory
+steps before delegation; see docs/adr/0009-polymorphic-security-principals.md
 and docs/ROADMAP.md.
+
+## Architectural requirement: optional tenancy
+
+Authority must work in standalone applications with no tenant model,
+tenant_id columns or tenancy setup. Tenancy is an optional trusted host
+adapter, not a mandatory application dependency. When enabled, tenant
+isolation is mandatory and missing context never falls back to standalone.
+Narrower workspace/project/organization scopes are separate constraints.
+This is accepted design, not an implemented API. Current releases still
+require tenant context; AUTH-B10 and AUTH-B09 will replace that contract
+together. See docs/adr/0010-optional-tenancy-and-authorization-boundaries.md.

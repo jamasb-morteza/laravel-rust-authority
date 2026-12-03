@@ -104,20 +104,22 @@ gates pass.
   role listing, grant-specific conditions, issuer provenance, delegation,
   separation of duties, audits, mutation revalidation, multi-process stress
   and benchmarks.
-- Next (mandatory P0 prerequisite): AUTH-B09 polymorphic security identities
-  and cross-model migration. AUTH-E08 delegation is blocked until this
-  prerequisite passes its integration/security gates.
+- Next (joint mandatory P0 prerequisites): AUTH-B10 optional tenancy and
+  generic authorization boundaries, designed together with AUTH-B09
+  polymorphic security identities and cross-model migration. AUTH-E08
+  delegation is blocked until both integration/security gates pass.
 
 ## AUTH-B09 — Polymorphic security principals (P0)
 
-Architecture accepted; implementation pending. See ADR 0009. Applies to every
-authorization model, not just role assignment.
+Architecture accepted; implementation pending. See ADR 0009 amended by
+ADR 0010. Applies to every authorization model, not just role assignment.
+Design identity and boundary contracts together before database/API migration.
 
 | Task | Deliverable | Status |
 |---|---|---|
 | AUTH-B09.01 | Stable entity aliases, typed IDs and validated heterogeneous identity registry | Planned |
 | AUTH-B09.02 | Separate authenticated actor, effective principal and target; verified context and model adapters | Planned |
-| AUTH-B09.03 | Forward migration and explicit legacy namespace mapping; tenant-qualified entity references | Planned |
+| AUTH-B09.03 | Forward migration and explicit legacy namespace mapping; boundary-qualified entity references | Planned |
 | AUTH-B09.04 | RBAC polymorphic assignments, role type eligibility, inherited-role checks and direct permissions | Planned |
 | AUTH-B09.05 | ABAC typed subject attributes and type-safe ownership comparisons | Planned |
 | AUTH-B09.06 | ReBAC direct typed entities, usersets and typed graph endpoints | Planned |
@@ -127,8 +129,33 @@ authorization model, not just role assignment.
 
 Gate: no type-ID collision, no implicit authority from another model, no
 ambiguous legacy backfill, no insecure unqualified-ID fallback. Test both
-bigint and UUID entities against the same resource. Only after the gate,
+bigint and UUID entities against the same resource. Only after this gate and AUTH-B10,
 continue AUTH-E08 delegation (full actor/issuer/recipient identity,
 attenuation, temporal and parent revocation constraints), AUTH-E10 and
 remaining phases. Extend the identity contract to row/field/action/target/
 organizational scopes, RLS, audit and distributed cache.
+
+## AUTH-B10 — Standalone authorization and optional tenancy (P0)
+
+Architecture accepted; implementation pending. See ADR 0010. Tenant is
+not required in the public API, domain schema or application setup.
+Standalone authorization and optional trusted tenancy integration share the
+same engine. This supersedes tenant-only assumptions in earlier phases.
+
+| Task | Deliverable | Status |
+|---|---|---|
+| AUTH-B10.01 | Explicit standalone/tenant boundary contract and trusted configuration; no dummy tenant API | Planned |
+| AUTH-B10.02 | Optional tenancy resolver/adapter and verified actor/membership context; fail closed if tenant absent | Planned |
+| AUTH-B10.03 | Validated resource boundary mappings without mandatory tenant columns; shared policy IR and SQL | Planned |
+| AUTH-B10.04 | Boundary-qualified metadata, identities, revisions and forward migration coordinated with B09 | Planned |
+| AUTH-B10.05 | RBAC, direct permissions, ABAC, ReBAC and GBAC in standalone and tenant mode | Planned |
+| AUTH-B10.06 | Optional organizational/workspace/custom scope constraints; no implicit scope escalation | Planned |
+| AUTH-B10.07 | Boundary-aware cache, audit, connection routing, transaction and invalidation contracts | Planned |
+| AUTH-B10.08 | Real standalone/no-tenant-column and tenant isolation tests, migration and compatibility gates | Planned |
+| AUTH-B10.09 | Provider-specific and separate schema/database topology adapters after capability audit | Planned |
+
+Sequence: establish B10.01 and B09.01 together, design verified contexts
+and mappings, then implement the coordinated identity/storage/compiler
+migration. No delegation before both P0 gates. Standalone and shared-DB
+tenancy are initial mandatory acceptance targets; other topology/provider
+support is not claimed until verified.

@@ -47,3 +47,14 @@ VersionedPolicy. Issue after verified host admin/ownership/membership checks.
 GrantTerms uses native laravel::time::Timestamp. The native builder adds
 correlated EXISTS for Allow and Deny, with a fixed statement_timestamp()
 expression. No request-derived SQL or cached time values.
+
+
+## Planned optional tenancy adapter (AUTH-B10)
+
+Standalone application integration must not require tenant setup, middleware
+or tenant_id columns. Tenancy-enabled hosts provide a trusted adapter for
+current tenant resolution, membership/ownership validation and configured
+storage routing. Missing context is an error, never a standalone fallback.
+Specific framework/plugin adapters and database-per-tenant routing require
+source verification and real integration tests. No particular provider
+compatibility is claimed yet. See ADR 0010.

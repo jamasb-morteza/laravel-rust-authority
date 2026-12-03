@@ -3,6 +3,10 @@
 Status: accepted architectural requirement; implementation pending.
 Date: 2026-12-03
 
+Boundary amendment: ADR 0010 supersedes mandatory tenant qualification.
+Identity and registry design must support standalone and optional tenancy
+under an explicit trusted boundary; AUTH-B09 and AUTH-B10 are joint prerequisites.
+
 ## Motivation
 
 Authority must not assume a User model or one principal ID representation per
@@ -21,8 +25,9 @@ namespace. Do not mix multiple entity types using the current API.
 
 ## Required identity contract
 
-A security identity is (tenant identity, stable registered entity type,
-canonical typed entity ID). Entity type is a stable application-owned alias,
+A security identity is (trusted identity namespace, stable registered entity
+type, canonical typed entity ID). Tenant-local identities require verified
+tenant qualification; standalone identities do not require a tenant. Entity type is a stable application-owned alias,
 not a Rust struct path, table name guessed from client input, or mutable
 display label. IDs support native bigint and UUID initially; per-type ID
 representation is validated. The same numeric ID in different types is never
@@ -38,10 +43,10 @@ contexts, persistence and SQL. Registry lookups and policy mappings are
 trusted configuration. Clients cannot select their effective principal
 merely by providing an entity type and ID.
 
-Proposed storage design: a tenant-scoped entity identity registry with a
-unique (tenant_key, entity_type, typed_entity_key), native bigint/UUID
-representation checks, and internal identity IDs with tenant-qualified FKs
-for subject references. Keep domain resources in application tables; the
+Proposed storage design: a boundary-qualified entity identity registry with a
+unique (boundary_key, entity_type, typed_entity_key), native bigint/UUID
+representation checks, and internal identity IDs with boundary-qualified FKs
+for subject references. See ADR 0010 for standalone and tenant modes. Keep domain resources in application tables; the
 registry is identity metadata, not duplicate business records. Native object
 ID correlation must remain indexable. Final schema and registry lifecycle
 are subject to the implementation/source audit. No automatic discovery of
@@ -56,9 +61,9 @@ merging, no confused-deputy elevation, no global administrator bypass.
 
 ## Cross-model requirements
 
-- RBAC: polymorphic role assignments to registered entities; a tenant role
+- RBAC: polymorphic role assignments to registered entities; a role
   can be shared across eligible types, or restricted to explicit eligible
-  types. Role hierarchy remains tenant-qualified. Entity type restrictions
+  types. Role hierarchy remains boundary-qualified. Entity type restrictions
   must be enforced during assignment and inherited-role evaluation; a child
   role cannot bypass a parent's eligibility rule.
 - Direct permissions: Allow/Deny scoped to the complete entity identity.
@@ -82,7 +87,7 @@ merging, no confused-deputy elevation, no global administrator bypass.
   model and preserve subject/resource types and tenant boundaries.
 - Cache, revision, request memoization and distributed invalidation:
   plan keys include full subject identity (and trusted contextual dimensions
-  where applicable), never just the numeric ID or UUID. The tenant revision
+  where applicable), never just the numeric ID or UUID. The boundary revision
   fence remains authoritative; entity lifecycle and type-policy changes must
   be revisioned. Policy versions include the registry and identity semantics.
 - Application adapters: resolve stable registered entity aliases from
@@ -94,7 +99,7 @@ merging, no confused-deputy elevation, no global administrator bypass.
 Implement this as a prerequisite to AUTH-E08 delegation, before introducing
 additional subject-dependent features. Existing migrations 000001-000006 are
 historical and must not be rewritten. Use forward migrations and an explicit
-trusted legacy namespace mapping per deployment/tenant (and per existing
+trusted legacy namespace mapping per deployment/boundary (and per existing
 subject population if needed). Never silently assume legacy rows represent
 User. If the mapping is ambiguous, block activation and require remediation;
 a mistaken mapping could transfer both Allows and Denies. Stop incompatible
@@ -117,5 +122,7 @@ compatibility fallback accepting unqualified IDs.
 - Cache hit isolation, stale scope revocation, transactional lifecycle,
   migration preservation/rollback, SQL/single-check equivalence and compile
   failures for incompatible typed IDs.
+- Standalone operation without a tenant model or tenant columns is mandatory;
+  optional tenancy must retain isolation. See ADR 0010 and AUTH-B10.
 - Delegation must not be started until this identity contract is implemented
   and tested end to end. Production readiness still requires security review.

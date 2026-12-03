@@ -150,7 +150,8 @@ or automatic expiry cleanup yet.
 
 ## Required polymorphic identity semantics (not implemented)
 
-All models use tenant + registered entity type + typed ID. Equal IDs of
+All models use trusted identity namespace + registered entity type + typed ID.
+Tenant-local IDs require verified tenant qualification (ADR 0010). Equal IDs of
 different model types are not the same principal. An entity's role does not
 imply that a different entity or its authenticated operator has that role.
 Any effective-principal switch requires explicit verified authority.
@@ -159,3 +160,14 @@ single-type contract); direct permissions, ReBAC and GBAC must match the
 full identity. Role type eligibility must survive inheritance. Preserve
 mandatory tenant boundaries, explicit Deny and default deny. AUTH-B09 is
 a prerequisite for delegation. See ADR 0009 for migration and test gates.
+
+## Required standalone and optional-tenancy semantics (not implemented)
+
+Mandatory configured isolation boundary AND mandatory constraints AND at
+least one allow AND no matching deny. In standalone mode the boundary is
+the application; no domain tenant column is required. In tenancy-enabled
+mode verified tenant context and ownership predicates remain mandatory.
+No missing-tenant fallback or implicit global access. Optional narrower
+scopes cannot weaken isolation. All models and compiled row queries must
+enforce the same contract; the historical tenant-only code remains in use
+until AUTH-B09/B10 are implemented.
