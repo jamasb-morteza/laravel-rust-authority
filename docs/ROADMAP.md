@@ -36,7 +36,7 @@ gates pass.
 - AUTH-G02/G04/G05/G10: bounded local compiled-plan cache, authoritative tenant revision, transactional mutation and sequential stale-scope/revocation tests implemented; distributed cache/outbox, atomic locks, single-flight, multi-process tests and TTL remain planned.
 - AUTH-H01: experimental facade implemented, with core-only feature configuration.
 - AUTH-L01/L02/L05: initial unit, live PostgreSQL and compile-fail tests passed; not comprehensive.
-- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC and direct permissions, locked-resource denial, PostgreSQL revision fencing and transactional revocation. ReBAC/GBAC, role hierarchy, resource-instance grants, production security and mutation authorization are not implemented.
+- First vertical slice now includes static ABAC/ownership, tenant-scoped RBAC, direct permissions and bounded DAG role hierarchy, locked-resource denial, PostgreSQL revision fencing and transactional revocation. ReBAC/GBAC, resource-instance grants, production security and mutation authorization are not implemented.
 
 ## Phase B / H04 progress (2026-12-03)
 - AUTH-B01/B02/B03: associated resource, tenant and principal IDs with native
@@ -55,7 +55,7 @@ gates pass.
   bigint and UUID revocation isolation verified. Distributed guarantees remain.
 - AUTH-L01/L02/L05: initial 13 unit, 4 compile-fail, 1 positive doctest, 1 provider and 1 live
   PostgreSQL test. No production-readiness claim.
-## Phase E initial slice (2026-12-03)
+## Phase E progress (2026-12-03)
 - AUTH-E01 (partial): tenant-scoped role create/find/delete, role-permission
   grants, principal-role assignment/revocation, composite tenant FKs and
   correlated EXISTS lowering.
@@ -70,8 +70,17 @@ gates pass.
 - AUTH-L01/L02: live PostgreSQL 18.7 verifies bigint and UUID principal/tenant
   paths, tenant isolation, role grants, direct Allow/Deny, static Deny
   precedence, cascades and stale-scope rejection.
-- Still open: role hierarchy/inheritance, role listing APIs, resource
-  instance grants, ReBAC tuples, delegation, expiration, separation of duties,
-  policy audit events, mutation revalidation and multi-process stress tests.
-- Next: role hierarchy with cycle-safe bounded traversal, only after defining
-  explicit inheritance semantics and tests; then ReBAC/relationship tuples.
+- AUTH-E02: bounded DAG role hierarchy with multiple inheritance, diamond
+  paths, cycle detection, maximum depth 16, transactional closure updates and
+  SQL EXISTS integration implemented.
+- AUTH-E06 (partial): role permission inheritance is transitive through the
+  closure table; non-role inheritance models remain open.
+- AUTH-L02: live PostgreSQL tests verify transitive permissions, cycle rejection,
+  diamond path preservation, edge removal, closure rebuild, depth-16/17
+  boundaries, concurrent opposite-edge serialization, cross-tenant rejection,
+  revision rollback and stale-scope invalidation.
+- Still open: role listing APIs, resource-instance grants, ReBAC tuples,
+  delegation, expiration, separation of duties, policy audit events, mutation
+  revalidation, multi-process stress and graph benchmarks.
+- Next: ReBAC relationship tuples with tenant-qualified storage and bounded
+  graph traversal; keep permission evaluation in the same SQL predicate.

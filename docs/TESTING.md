@@ -35,5 +35,10 @@ principal-role assignment/revocation, direct Allow/Deny/revocation, Deny
 precedence over role-derived and static allows, role deletion/cascades,
 cross-tenant role rejection, rollback of failed-operation revision changes,
 stale-scope invalidation, and UUID tenant/principal RBAC. SQL scopes are
-checked against actual persisted rows. No hierarchy/graph, multi-process,
-stress, fuzz, or performance tests yet.
+checked against actual persisted rows. The hierarchy fixture additionally
+covers transitive role grants, cycle rejection with revision rollback,
+diamond inheritance, alternate-path preservation after edge removal,
+closure rebuilding, exact depth-16 acceptance/depth-17 rejection, concurrent
+opposite-edge serialization, cross-tenant inheritance rejection, and stale
+scope invalidation after hierarchy mutations. Multi-process, stress, fuzz,
+and performance tests beyond this focused concurrency case remain open.

@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 
 mod rbac;
 mod revision;
-pub use rbac::{RbacStore, Role, RoleId};
+pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use revision::{RevisionStore, VersionedPolicy};
 
 /// Stateless native service entry point.
@@ -82,19 +82,29 @@ fn permission_condition(check: &PermissionCheck) -> Condition {
             direct.filter(col("authority_principal_permissions.effect").eq(2_i16)),
         ))),
         PermissionEffect::Allow => {
+            let inherited_role = db::table("authority_role_closure")
+                .filter(
+                    col("authority_role_closure.tenant_key")
+                        .eq(col("authority_role_permissions.tenant_key")),
+                )
+                .filter(
+                    col("authority_role_closure.ancestor_role_id")
+                        .eq(col("authority_principal_roles.role_id")),
+                )
+                .filter(
+                    col("authority_role_closure.descendant_role_id")
+                        .eq(col("authority_role_permissions.role_id")),
+                );
             let role_permission = db::table("authority_role_permissions")
                 .filter(
                     col("authority_role_permissions.tenant_key")
                         .eq(col("authority_principal_roles.tenant_key")),
                 )
                 .filter(
-                    col("authority_role_permissions.role_id")
-                        .eq(col("authority_principal_roles.role_id")),
-                )
-                .filter(
                     col("authority_role_permissions.permission_id")
                         .eq(col("authority_permissions.id")),
-                );
+                )
+                .filter(db::exists(inherited_role));
             let role = db::table("authority_principal_roles")
                 .filter(col("authority_principal_roles.tenant_key").eq(tenant_key))
                 .filter(col("authority_principal_roles.principal_key").eq(principal_key))

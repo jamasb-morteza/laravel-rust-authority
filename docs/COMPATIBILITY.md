@@ -18,6 +18,8 @@ Phase E API: `PermissionCatalog<R>` maps typed abilities to immutable keys;
 `VersionedPolicy::with_permissions` adds tenant-scoped permission predicates.
 `RbacStore<R>` manages roles and assignments/direct permissions. Migration
 000003 creates tenant-qualified RBAC tables and requires 000001/000002 first.
-The package currently supports PostgreSQL and native correlated EXISTS.
+000004 adds role inheritance edges and the bounded closure table; it requires
+000003 and backfills self rows for existing roles. The package currently
+supports PostgreSQL and native correlated EXISTS.
 Direct/role permission checks require the versioned SQL path; row-only Rust
 evaluation reports Indeterminate for unresolved permission nodes.

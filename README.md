@@ -101,7 +101,8 @@ See the live UUID and typed DSL fixture in
 
 The second forward migration preserves all tenant revisions and converts the
 old BIGINT revision primary key into a type-tagged text key. The third forward
-migration creates the tenant-scoped RBAC and direct-permission tables. Stop older
+migration creates tenant-scoped RBAC/direct-permission tables; the fourth adds
+the bounded role hierarchy and transitive closure. Stop older
 Authority application processes before migration; the old adapter is not
 compatible with the new column name. Run the native Laravel migration and
 rebuild with the new associated types. No data migration of business tables
@@ -148,15 +149,39 @@ rbac.revoke_direct_permission(TenantId(tenant_id), PrincipalId(user_id), Ability
 ```
 
 Roles can be looked up by tenant-scoped key and deleted; deletion cascades
-assignments and role permissions. A RoleId from another tenant is rejected.
-All RbacStore writes use the tenant revision transaction. The host must
-authorize role administration and verify that target principals are current
-members of the tenant before calling the store. Never expose RbacStore as an
-unprotected HTTP CRUD endpoint.
+assignments, role permissions and direct hierarchy edges. A RoleId from another tenant is rejected.
+
+A role can inherit permissions from multiple roles. The graph is a DAG, so
+diamonds are supported; cycles and paths deeper than 16 edges are rejected.
+An assigned role receives its own permissions plus the permissions of every
+transitively inherited role.
+
+```rust
+let reader = rbac.create_role(TenantId(tenant_id), "reader").await?;
+let editor = rbac.create_role(TenantId(tenant_id), "editor").await?;
+let manager = rbac.create_role(TenantId(tenant_id), "manager").await?;
+
+rbac.grant_role_permission(TenantId(tenant_id), reader, Ability::View).await?;
+rbac.inherit_role(TenantId(tenant_id), editor, reader).await?;
+rbac.inherit_role(TenantId(tenant_id), manager, editor).await?;
+rbac.assign_role(TenantId(tenant_id), PrincipalId(user_id), manager).await?;
+
+// Remove one direct inheritance edge; other paths remain effective.
+rbac.revoke_inherited_role(TenantId(tenant_id), manager, editor).await?;
+```
+
+All RbacStore writes use the tenant revision transaction. Hierarchy edges and
+the closure table are updated atomically; removing an edge or deleting a role
+rebuilds the closure so stale paths cannot continue granting access. The host
+must authorize role administration and verify that target principals are
+current members of the tenant before calling the store. Never expose
+RbacStore as an unprotected HTTP CRUD endpoint.
 
 The compiler combines static ABAC, direct permissions and role-derived
 permissions in one SQL predicate using correlated `EXISTS` subqueries.
 No role lookup or resource post-filtering occurs in application memory.
-Direct Deny and static Deny take precedence over all Allow paths. The row-only
+Role inheritance is resolved through a tenant-scoped closure-table EXISTS
+predicate, not a per-request recursive traversal. Direct Deny and static Deny
+take precedence over all Allow paths. The row-only
 Rust evaluator returns Indeterminate for database-backed permission checks;
 use the versioned PostgreSQL query for persisted resources.

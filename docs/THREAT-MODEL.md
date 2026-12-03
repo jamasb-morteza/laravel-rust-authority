@@ -15,6 +15,10 @@ composite foreign keys, tenant/principal/resource/permission predicates in
 correlated EXISTS queries, immutable validated permission catalogs, Deny
 precedence, and transactional revision fencing. The host must still validate
 administrator privileges and target membership. Permission keys are static
-trusted configuration, never request-controlled. Role hierarchy, graph
-traversal, delegation, expiration, and distributed cache consistency are
-not implemented.
+trusted configuration, never request-controlled. Role hierarchy uses
+tenant-serialized graph mutations, cycle detection, a 16-edge depth limit,
+composite tenant foreign keys and a closure table rebuilt transactionally on
+edge/role removal. The authorization hot path does not recursively traverse
+the graph. Direct SQL writes outside RbacStore remain a privileged threat;
+the rebuild detects cycles/depth violations and fails closed. ReBAC tuples,
+delegation, expiration and distributed cache consistency are not implemented.

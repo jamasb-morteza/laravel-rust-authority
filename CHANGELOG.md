@@ -17,3 +17,5 @@
   role management and correlated PostgreSQL EXISTS integration.
 - Composite tenant foreign keys and transactional revision invalidation for
   all role/permission mutations; UUID and bigint integration coverage.
+- Added bounded DAG role hierarchy with multiple inheritance, cycle/depth
+  validation, transitive closure, and transactional edge/role removal.

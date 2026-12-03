@@ -48,7 +48,26 @@ resource SQL statement. All RbacStore writes use RevisionStore::mutate.
 RbacStore cannot validate membership in the host's user table; the host must
 authorize administrators and verify target membership.
 
-The tables do not yet model role hierarchy, relationship tuples, resource
-instance grants, delegation, expiry, separation of duties, or audit history.
-Upgrade requires the 000003 migration after 000002 and uses the existing
-tenant revision rows as the parent tenancy boundary.
+Migration 000004 creates:
+- authority_role_inheritance: direct DAG edges. The left role inherits
+  permissions from the right role. Composite tenant-qualified FKs and a
+  no-self-edge constraint prevent cross-tenant and trivial self links.
+- authority_role_closure: transitive ancestor/descendant pairs with minimum
+  and maximum path depths. Self rows have depth zero. The schema enforces
+  maximum depth 16 and both role references are tenant-qualified FKs.
+
+Role hierarchy is a DAG with multiple inheritance and diamond support. A
+cycle is rejected before edge insertion. Depth validation combines the
+maximum path to the inheriting role, the new edge and the maximum path from
+the inherited role. The tenant revision row serializes package mutations,
+so two concurrent hierarchy writes cannot independently pass validation and
+create a cycle. Additions update closure incrementally; edge removal and role
+deletion rebuild it from direct edges. The rebuild CTE is capped at depth 17
+and rejects cycles or paths exceeding 16 before commit.
+
+Permission checks join assigned roles to their transitive descendants through
+the closure table in a correlated EXISTS subquery. No recursive CTE is needed
+on the resource authorization hot path. Relationship tuples, resource
+instance grants, delegation, expiry, separation of duties and audit history
+remain unimplemented. Upgrade requires migrations 000001 through 000004 in
+order; migration 000004 backfills self-closure rows for existing roles.

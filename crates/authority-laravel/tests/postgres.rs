@@ -249,6 +249,8 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     assert_eq!(before_invalid_role, after_invalid_role);
 
     let reader = store.create_role(TenantId(1_i64), "reader").await?;
+    let editor = store.create_role(TenantId(1_i64), "editor").await?;
+    let manager = store.create_role(TenantId(1_i64), "manager").await?;
     assert!(store.find_role(TenantId(2_i64), "reader").await?.is_none());
     let found_reader = store.find_role(TenantId(1_i64), "reader").await?.unwrap();
     assert_eq!(found_reader.id, reader);
@@ -257,12 +259,35 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     store
         .grant_role_permission(TenantId(1_i64), reader, Ability::View)
         .await?;
+    store.inherit_role(TenantId(1_i64), editor, reader).await?;
+    store.inherit_role(TenantId(1_i64), manager, editor).await?;
+
+    // Inheritance is transitive. A reverse edge would close a cycle and must
+    // fail without incrementing the tenant revision.
+    let before_cycle: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert!(
+        store
+            .inherit_role(TenantId(1_i64), reader, manager)
+            .await
+            .is_err()
+    );
+    let after_cycle: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert_eq!(before_cycle, after_cycle);
+
     store
-        .assign_role(TenantId(1_i64), PrincipalId(9_i64), reader)
+        .assign_role(TenantId(1_i64), PrincipalId(9_i64), manager)
         .await?;
 
     // RBAC is an additional allow path in the same SQL predicate. Static
-    // ABAC deny rules still win, and a direct deny overrides a role grant.
+    // ABAC deny rules still win, and a direct deny overrides inherited grants.
     let policy =
         VersionedPolicy::<File>::with_permissions(2, Ability::View, rules(), catalog.clone(), 8)?;
     let context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(9_i64));
@@ -292,19 +317,188 @@ async fn rbac_equivalence() -> laravel::Result<()> {
             .contains(ResourceId::new(9))
             .await?
     );
+    // Removing one edge immediately removes inherited permissions and
+    // invalidates old scopes; adding it back restores the effective grant.
+    let inherited_stale = policy.query(&context).await?;
+    store
+        .revoke_inherited_role(TenantId(1_i64), manager, editor)
+        .await?;
+    assert_eq!(inherited_stale.count().await?, 0);
+    assert_eq!(policy.query(&context).await?.count().await?, 0);
+    store.inherit_role(TenantId(1_i64), manager, editor).await?;
+    assert!(
+        policy
+            .query(&context)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+
     store
         .revoke_role_permission(TenantId(1_i64), reader, Ability::View)
         .await?;
     assert_eq!(policy.query(&context).await?.count().await?, 0);
-    store.delete_role(TenantId(1_i64), reader).await?;
-    assert!(store.find_role(TenantId(1_i64), "reader").await?.is_none());
+    // Deleting an intermediate role must remove paths that do not directly
+    // reference that role in the closure table, then rebuild the closure.
+    store.delete_role(TenantId(1_i64), editor).await?;
+    assert!(store.find_role(TenantId(1_i64), "editor").await?.is_none());
+    let stale_path_count = conn
+        .table("authority_role_closure")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("ancestor_role_id").eq(manager.get()))
+        .filter(db::col("descendant_role_id").eq(reader.get()))
+        .count()
+        .await?;
+    assert_eq!(stale_path_count, 0);
+
+    // Deleting an assigned role cascades its principal assignment.
+    store.delete_role(TenantId(1_i64), manager).await?;
     let cascaded_assignments = conn
         .table("authority_principal_roles")
         .filter(db::col("tenant_key").eq("i64:1"))
-        .filter(db::col("role_id").eq(reader.get()))
+        .filter(db::col("principal_key").eq("i64:9"))
+        .filter(db::col("role_id").eq(manager.get()))
         .count()
         .await?;
     assert_eq!(cascaded_assignments, 0);
+
+    // Concurrent opposite edges must serialize on the tenant revision row:
+    // one succeeds, the other observes the committed path and rejects a cycle.
+    let race_left = store.create_role(TenantId(1_i64), "race_left").await?;
+    let race_right = store.create_role(TenantId(1_i64), "race_right").await?;
+    let revision_before_race: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    let (left_to_right, right_to_left) = tokio::join!(
+        store.inherit_role(TenantId(1_i64), race_left, race_right),
+        store.inherit_role(TenantId(1_i64), race_right, race_left),
+    );
+    assert_ne!(
+        left_to_right.is_ok(),
+        right_to_left.is_ok(),
+        "exactly one concurrent opposite edge may commit"
+    );
+    let race_edges = conn
+        .table("authority_role_inheritance")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(
+            (db::col("role_id").eq(race_left.get())
+                & db::col("inherited_role_id").eq(race_right.get()))
+                | (db::col("role_id").eq(race_right.get())
+                    & db::col("inherited_role_id").eq(race_left.get())),
+        )
+        .count()
+        .await?;
+    assert_eq!(race_edges, 1);
+    let revision_after_race: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert_eq!(
+        revision_after_race,
+        revision_before_race.map(|value| value + 1)
+    );
+
+    // A diamond is valid: both paths contribute to the closure. Removing
+    // one path preserves access through the other; removing the last path
+    // revokes it and rebuilds the closure without stale reachability.
+    let base = store.create_role(TenantId(1_i64), "diamond_base").await?;
+    let left = store.create_role(TenantId(1_i64), "diamond_left").await?;
+    let right = store.create_role(TenantId(1_i64), "diamond_right").await?;
+    let root = store.create_role(TenantId(1_i64), "diamond_root").await?;
+    store
+        .grant_role_permission(TenantId(1_i64), base, Ability::View)
+        .await?;
+    store.inherit_role(TenantId(1_i64), root, left).await?;
+    store.inherit_role(TenantId(1_i64), root, right).await?;
+    store.inherit_role(TenantId(1_i64), left, base).await?;
+    store.inherit_role(TenantId(1_i64), right, base).await?;
+    store
+        .assign_role(TenantId(1_i64), PrincipalId(12_i64), root)
+        .await?;
+    let diamond_context = Context::from_verified_membership(TenantId(1_i64), PrincipalId(12_i64));
+    let diamond_policy =
+        VersionedPolicy::<File>::with_permissions(2, Ability::View, rules(), catalog.clone(), 8)?;
+    assert!(
+        diamond_policy
+            .query(&diamond_context)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?
+    );
+    store
+        .revoke_inherited_role(TenantId(1_i64), left, base)
+        .await?;
+    assert!(
+        diamond_policy
+            .query(&diamond_context)
+            .await?
+            .contains(ResourceId::new(9))
+            .await?,
+        "the second diamond path must preserve access"
+    );
+    let diamond_depth: Option<i16> = conn
+        .table("authority_role_closure")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("ancestor_role_id").eq(root.get()))
+        .filter(db::col("descendant_role_id").eq(base.get()))
+        .value("max_depth")
+        .await?;
+    assert_eq!(diamond_depth, Some(2));
+    store
+        .revoke_inherited_role(TenantId(1_i64), right, base)
+        .await?;
+    assert_eq!(
+        diamond_policy
+            .query(&diamond_context)
+            .await?
+            .count()
+            .await?,
+        0
+    );
+
+    // Exactly 16 edges are accepted; the 17th is rejected atomically.
+    let mut depth_roles = Vec::new();
+    for index in 0..18 {
+        depth_roles.push(
+            store
+                .create_role(TenantId(1_i64), &format!("depth_{index}"))
+                .await?,
+        );
+    }
+    for index in 0..16 {
+        store
+            .inherit_role(TenantId(1_i64), depth_roles[index], depth_roles[index + 1])
+            .await?;
+    }
+    let depth_before_rejection: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert!(
+        store
+            .inherit_role(TenantId(1_i64), depth_roles[16], depth_roles[17],)
+            .await
+            .is_err()
+    );
+    let depth_after_rejection: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .value("revision")
+        .await?;
+    assert_eq!(depth_before_rejection, depth_after_rejection);
+    let deepest_path: Option<i16> = conn
+        .table("authority_role_closure")
+        .filter(db::col("tenant_key").eq("i64:1"))
+        .filter(db::col("ancestor_role_id").eq(depth_roles[0].get()))
+        .filter(db::col("descendant_role_id").eq(depth_roles[16].get()))
+        .value("max_depth")
+        .await?;
+    assert_eq!(deepest_path, Some(16));
 
     // Direct grants work without a role assignment; changing Allow to Deny
     // updates the same row atomically and invalidates previous query scopes.
@@ -342,6 +536,26 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         .await?;
     assert_eq!(before_failed_assignment, after_failed_assignment);
     let tenant_two_reader = store.create_role(TenantId(2_i64), "reader").await?;
+    let before_cross_tenant_inheritance: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:2"))
+        .value("revision")
+        .await?;
+    assert!(
+        store
+            .inherit_role(TenantId(2_i64), tenant_two_reader, reader)
+            .await
+            .is_err()
+    );
+    let after_cross_tenant_inheritance: Option<i64> = conn
+        .table("authority_tenant_revisions")
+        .filter(db::col("tenant_key").eq("i64:2"))
+        .value("revision")
+        .await?;
+    assert_eq!(
+        before_cross_tenant_inheritance,
+        after_cross_tenant_inheritance
+    );
     store
         .grant_role_permission(TenantId(2_i64), tenant_two_reader, Ability::View)
         .await?;

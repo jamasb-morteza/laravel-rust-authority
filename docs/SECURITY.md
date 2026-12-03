@@ -35,7 +35,15 @@ roll back both data and revision. The row-only Rust evaluator cannot resolve
 database permission state and returns Indeterminate for unresolved permission
 nodes; persisted checks must use the SQL-lowered VersionedPolicy.
 
-Role hierarchy, relationship-based grants, resource-instance grants,
-delegation, expiry, separation of duties, audit history, RLS, and independent
-security review remain outstanding. This implementation is not production
-ready.
+Role hierarchy uses tenant-serialized cycle/depth validation and a
+tenant-scoped closure table. Cycles are rejected, maximum path depth is 16,
+and edge removal/role deletion rebuild closure transactionally. Authorization
+queries consume closure through correlated EXISTS; they do not recursively
+traverse untrusted graphs at request time. Direct database writes that bypass
+RbacStore can still corrupt the graph; the bounded rebuild detects cycles and
+over-depth paths and fails the mutation closed.
+
+Relationship-based grants, resource-instance grants, delegation, expiry,
+separation of duties, audit history, RLS, multi-process stress tests and
+independent security review remain outstanding. This implementation is not
+production ready.

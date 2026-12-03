@@ -67,5 +67,30 @@ a failed mutation rolls back its revision increment. These guarantees are
 statement-snapshot guarantees, not durable mutation proofs or global
 real-time revocation.
 
-This slice does not include hierarchy, ReBAC, instance grants, delegation,
-expiration, separation of duties, conditional roles, audit trails or RLS.
+## Role hierarchy and permission inheritance
+
+A role may inherit permissions from multiple other roles. The directed edge
+role_id -> inherited_role_id means the left-hand role receives the
+right-hand role's permissions. Inheritance is transitive, and the graph is a
+DAG: diamond-shaped graphs are valid, cycles are rejected. An assigned role
+contributes its own role permissions plus those of every reachable inherited
+role. Role grants remain Allow-only; direct Deny and static Deny still win.
+
+The maximum path length is 16 edges. The tenant revision row serializes all
+package mutations for that tenant; cycle/depth checks, edge writes, closure
+updates and revision increments therefore commit or roll back together.
+authority_role_closure stores one row per reachable ancestor/descendant
+pair, with minimum and maximum path depth. Permission queries use this table
+inside the same correlated SQL EXISTS predicate. They do not execute recursive
+graph traversal for every resource query.
+
+Adding an edge updates closure rows using the cross-product of the new role's
+ancestors and the inherited role's descendants. Removing an edge rebuilds the
+tenant closure from direct edges, preserving alternate diamond paths. Deleting
+a role also rebuilds closure after cascading its incident edges. Rebuild uses
+bounded recursive CTEs, detects corrupt cycles and rejects paths over depth
+16. A committed edge change invalidates all older versioned scopes through
+the existing tenant revision fence.
+
+ReBAC, instance grants, delegation, expiration, separation of duties,
+conditional roles, audit trails, RLS and distributed invalidation remain open.

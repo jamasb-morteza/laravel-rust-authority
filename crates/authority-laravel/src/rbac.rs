@@ -8,6 +8,9 @@ use laravel::{
     db::{self, AnyTransaction},
 };
 
+pub const MAX_ROLE_HIERARCHY_DEPTH: i16 = 16;
+const ROLE_HIERARCHY_DEPTH_PROBE: i16 = MAX_ROLE_HIERARCHY_DEPTH + 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RoleId(i64);
 impl RoleId {
@@ -61,6 +64,114 @@ async fn require_role(
     if !exists {
         return Err(abort_with(404, "Role not found in tenant"));
     }
+    Ok(())
+}
+
+/// Rebuild the bounded transitive closure after an edge or role is removed.
+/// The recursive CTE deduplicates (ancestor, descendant, depth) tuples and is
+/// capped at one level beyond the supported depth, so corrupt/cyclic graphs
+/// fail closed instead of creating an unbounded recursive query.
+async fn rebuild_role_closure(
+    tx: &mut AnyTransaction<'_>,
+    tenant_key: &str,
+) -> laravel::Result<()> {
+    db::query!(
+        tx,
+        "DELETE FROM authority_role_closure WHERE tenant_key = {tenant_key}"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "INSERT INTO authority_role_closure
+            (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+         SELECT tenant_key, id, id, 0, 0
+         FROM authority_roles
+         WHERE tenant_key = {tenant_key}"
+    )
+    .insert()
+    .await?;
+
+    let has_cycle = db::query!(
+        tx,
+        "WITH RECURSIVE reachable (ancestor_role_id, descendant_role_id) AS (
+            SELECT role_id, inherited_role_id
+            FROM authority_role_inheritance
+            WHERE tenant_key = {tenant_key}
+            UNION
+            SELECT reachable.ancestor_role_id, edge.inherited_role_id
+            FROM reachable
+            JOIN authority_role_inheritance edge
+              ON edge.tenant_key = {tenant_key}
+             AND edge.role_id = reachable.descendant_role_id
+         )
+         SELECT EXISTS (
+            SELECT 1 FROM reachable
+            WHERE ancestor_role_id = descendant_role_id
+         )"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(false);
+    if has_cycle {
+        return Err(abort_with(409, "Role hierarchy contains a cycle"));
+    }
+
+    let exceeds_depth = db::query!(
+        tx,
+        "WITH RECURSIVE paths
+            (ancestor_role_id, descendant_role_id, depth) AS (
+            SELECT role_id, inherited_role_id, 1::SMALLINT
+            FROM authority_role_inheritance
+            WHERE tenant_key = {tenant_key}
+            UNION
+            SELECT paths.ancestor_role_id, edge.inherited_role_id,
+                   (paths.depth + 1)::SMALLINT
+            FROM paths
+            JOIN authority_role_inheritance edge
+              ON edge.tenant_key = {tenant_key}
+             AND edge.role_id = paths.descendant_role_id
+            WHERE paths.depth < {ROLE_HIERARCHY_DEPTH_PROBE}
+         )
+         SELECT EXISTS (SELECT 1 FROM paths WHERE depth > {MAX_ROLE_HIERARCHY_DEPTH})"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(false);
+    if exceeds_depth {
+        return Err(abort_with(
+            422,
+            "Role hierarchy exceeds maximum depth of 16",
+        ));
+    }
+
+    db::query!(
+        tx,
+        "WITH RECURSIVE paths
+            (ancestor_role_id, descendant_role_id, depth) AS (
+            SELECT role_id, inherited_role_id, 1::SMALLINT
+            FROM authority_role_inheritance
+            WHERE tenant_key = {tenant_key}
+            UNION
+            SELECT paths.ancestor_role_id, edge.inherited_role_id,
+                   (paths.depth + 1)::SMALLINT
+            FROM paths
+            JOIN authority_role_inheritance edge
+              ON edge.tenant_key = {tenant_key}
+             AND edge.role_id = paths.descendant_role_id
+            WHERE paths.depth < {MAX_ROLE_HIERARCHY_DEPTH}
+         )
+         INSERT INTO authority_role_closure
+            (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+         SELECT {tenant_key}, ancestor_role_id, descendant_role_id,
+                MIN(depth)::SMALLINT, MAX(depth)::SMALLINT
+         FROM paths
+         GROUP BY ancestor_role_id, descendant_role_id"
+    )
+    .insert()
+    .await?;
+
     Ok(())
 }
 
@@ -138,7 +249,16 @@ impl<R: Resource> RbacStore<R> {
             .insert_returning_as::<RoleRow>()
             .await?
             .ok_or_else(|| abort_with(500, "Role insert returned no ID"))?;
-            Ok(RoleId(row.id))
+            let role_id = row.id;
+            db::query!(
+                tx,
+                "INSERT INTO authority_role_closure
+                    (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 VALUES ({tenant_key}, {role_id}, {role_id}, 0, 0)"
+            )
+            .insert()
+            .await?;
+            Ok(RoleId(role_id))
         })
         .await
     }
@@ -182,6 +302,132 @@ impl<R: Resource> RbacStore<R> {
             )
             .statement()
             .await?;
+            rebuild_role_closure(tx, &tenant_key).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Make a role inherit all permissions from another role.
+    ///
+    /// Inheritance is transitive and may form a DAG (including diamonds), but
+    /// cycles are rejected. The maximum path length is 16 edges. The tenant
+    /// revision row serializes graph mutations, making cycle/depth validation
+    /// and closure updates atomic with respect to other package mutations.
+    pub async fn inherit_role(
+        &self,
+        tenant: TenantId<R::Tenant>,
+        role: RoleId,
+        inherited_role: RoleId,
+    ) -> laravel::Result<()> {
+        if role == inherited_role {
+            return Err(abort_with(422, "A role cannot inherit itself"));
+        }
+        let tenant_key = tenant.0.revision_key();
+        let role_id = role.get();
+        let inherited_role_id = inherited_role.get();
+        RevisionStore::mutate(tenant, async |tx| {
+            require_role(tx, &tenant_key, role).await?;
+            require_role(tx, &tenant_key, inherited_role).await?;
+
+            let would_cycle = db::query!(
+                tx,
+                "SELECT EXISTS (
+                    SELECT 1 FROM authority_role_closure
+                    WHERE tenant_key = {tenant_key}
+                      AND ancestor_role_id = {inherited_role_id}
+                      AND descendant_role_id = {role_id}
+                )"
+            )
+            .scalar::<bool>()
+            .await?
+            .unwrap_or(false);
+            if would_cycle {
+                return Err(abort_with(409, "Role inheritance would create a cycle"));
+            }
+
+            let exceeds_depth = db::query!(
+                tx,
+                "SELECT COALESCE(MAX(
+                    ancestors.max_depth::INTEGER + 1 + descendants.max_depth::INTEGER
+                 ), 0) > {MAX_ROLE_HIERARCHY_DEPTH}
+                 FROM authority_role_closure ancestors
+                 CROSS JOIN authority_role_closure descendants
+                 WHERE ancestors.tenant_key = {tenant_key}
+                   AND ancestors.descendant_role_id = {role_id}
+                   AND descendants.tenant_key = {tenant_key}
+                   AND descendants.ancestor_role_id = {inherited_role_id}"
+            )
+            .scalar::<bool>()
+            .await?
+            .unwrap_or(false);
+            if exceeds_depth {
+                return Err(abort_with(
+                    422,
+                    "Role hierarchy exceeds maximum depth of 16",
+                ));
+            }
+
+            db::query!(
+                tx,
+                "INSERT INTO authority_role_inheritance
+                    (tenant_key, role_id, inherited_role_id)
+                 VALUES ({tenant_key}, {role_id}, {inherited_role_id})
+                 ON CONFLICT DO NOTHING"
+            )
+            .insert()
+            .await?;
+
+            db::query!(
+                tx,
+                "INSERT INTO authority_role_closure
+                    (tenant_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 SELECT {tenant_key}, ancestors.ancestor_role_id,
+                        descendants.descendant_role_id,
+                        (ancestors.min_depth + 1 + descendants.min_depth)::SMALLINT,
+                        (ancestors.max_depth + 1 + descendants.max_depth)::SMALLINT
+                 FROM authority_role_closure ancestors
+                 CROSS JOIN authority_role_closure descendants
+                 WHERE ancestors.tenant_key = {tenant_key}
+                   AND ancestors.descendant_role_id = {role_id}
+                   AND descendants.tenant_key = {tenant_key}
+                   AND descendants.ancestor_role_id = {inherited_role_id}
+                 ON CONFLICT (tenant_key, ancestor_role_id, descendant_role_id)
+                 DO UPDATE SET
+                    min_depth = LEAST(authority_role_closure.min_depth, EXCLUDED.min_depth),
+                    max_depth = GREATEST(authority_role_closure.max_depth, EXCLUDED.max_depth)"
+            )
+            .insert()
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Remove one direct inheritance edge and rebuild the transitive closure.
+    /// Other paths (for example the second half of a diamond) remain effective.
+    pub async fn revoke_inherited_role(
+        &self,
+        tenant: TenantId<R::Tenant>,
+        role: RoleId,
+        inherited_role: RoleId,
+    ) -> laravel::Result<()> {
+        let tenant_key = tenant.0.revision_key();
+        let role_id = role.get();
+        let inherited_role_id = inherited_role.get();
+        RevisionStore::mutate(tenant, async |tx| {
+            require_role(tx, &tenant_key, role).await?;
+            require_role(tx, &tenant_key, inherited_role).await?;
+            db::query!(
+                tx,
+                "DELETE FROM authority_role_inheritance
+                 WHERE tenant_key = {tenant_key}
+                   AND role_id = {role_id}
+                   AND inherited_role_id = {inherited_role_id}"
+            )
+            .statement()
+            .await?;
+            rebuild_role_closure(tx, &tenant_key).await?;
             Ok(())
         })
         .await
