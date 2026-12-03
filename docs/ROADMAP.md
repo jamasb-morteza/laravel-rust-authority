@@ -31,8 +31,8 @@ release; never reset a host database automatically.
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host model lifecycle proof, richer subject/context attributes, represented actors |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
-| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general action/cardinality SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration | Dynamic schemas, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
+| E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Persistent dynamic schema registry, arbitrary dynamic storage, object-specific permissions, registered custom scopes/targets, field permission catalogs, general transitions/typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -184,3 +184,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   futures. No increased stack requirement or new dependency.
 - See AUDIT-AND-EVENTS.md for exact interfaces, privacy and trust boundaries.
   Next: dynamic SoD, verified host context/lifecycle and dynamic schemas.
+
+
+## Dynamic duties and runtime logical schemas (2026-12-04)
+
+- AUTH-E10: initial dynamic record-level pairwise action exclusion on
+  protected single-row mutation. Host binds action; active exclusions
+  require a label. Serialized revision and row transaction checks history,
+  records only successful postcondition, retains first/last audit revision.
+  Reversed pair, add/remove with tracked-history validation, concurrent
+  conflicting actions, rollback and full polymorphic identity isolation
+  covered. Real-person alias resolution, general cardinality, workflow
+  instances/time windows and other protected operations pending.
+- AUTH-F04: initial runtime logical object and field/ability mappings to
+  host-declared typed backing storage, mandatory object discriminator,
+  owned text and polymorphic ownership, bounded structured runtime
+  expressions, validation through shared IR and revision-fenced native
+  SQL read adapter. Actual runtime physical schema provisioning, persisted
+  definition/version registry, parser, dynamic object-specific RBAC/ReBAC/
+  GBAC, field policies and protected writes pending. Host publication
+  version contract remains explicit; no arbitrary SQL/second engine.
+- See DYNAMIC-DUTIES.md and DYNAMIC-SCHEMAS.md. Next: AUTH-F05
+  organizational scopes and AUTH-F06 target scopes, with verified host
+  context/lifecycle as a shared prerequisite.

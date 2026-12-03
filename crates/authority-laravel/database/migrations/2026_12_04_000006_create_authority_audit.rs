@@ -73,12 +73,39 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         RETURN NULL;
     END
     $audit$"#).statement().await?;
+    tx.query(r#"CREATE TABLE authority_duty_conflicts (
+        boundary_key TEXT COLLATE "C" NOT NULL REFERENCES authority_boundaries(boundary_key),
+        resource_type TEXT COLLATE "C" NOT NULL,
+        first_action TEXT COLLATE "C" NOT NULL CHECK (first_action ~ '^[a-z][a-z0-9_]{0,62}$'),
+        second_action TEXT COLLATE "C" NOT NULL CHECK (second_action ~ '^[a-z][a-z0-9_]{0,62}$'),
+        PRIMARY KEY(boundary_key,resource_type,first_action,second_action),
+        CHECK(first_action < second_action),
+        FOREIGN KEY(boundary_key,resource_type) REFERENCES authority_entity_types(boundary_key,entity_type)
+    )"#).statement().await?;
+    // Historical duty facts intentionally survive domain identity deletion.
+    tx.query(r#"CREATE TABLE authority_duty_history (
+        boundary_key TEXT COLLATE "C" NOT NULL REFERENCES authority_boundaries(boundary_key),
+        resource_type TEXT COLLATE "C" NOT NULL,
+        resource_key TEXT COLLATE "C" NOT NULL,
+        actor_type TEXT COLLATE "C" NOT NULL,
+        actor_key TEXT COLLATE "C" NOT NULL,
+        action TEXT COLLATE "C" NOT NULL CHECK (action ~ '^[a-z][a-z0-9_]{0,62}$'),
+        first_revision BIGINT NOT NULL CHECK(first_revision>0),
+        last_revision BIGINT NOT NULL CHECK(last_revision>=first_revision),
+        FOREIGN KEY(boundary_key,first_revision) REFERENCES authority_audit_events(boundary_key,revision),
+        FOREIGN KEY(boundary_key,last_revision) REFERENCES authority_audit_events(boundary_key,revision),
+        PRIMARY KEY(boundary_key,resource_type,resource_key,actor_type,actor_key,action)
+    )"#).statement().await?;
+    tx.query("CREATE INDEX authority_duty_history_action_idx
+        ON authority_duty_history(boundary_key,resource_type,action,actor_type,actor_key,resource_key)").statement().await?;
     // The trigger list is static and excludes derived closure and audit tables.
     tx.query(r#"DO $audit$
     DECLARE item record;
     DECLARE args text;
     BEGIN
       FOR item IN SELECT key,value FROM jsonb_each('{
+        "authority_duty_conflicts":["resource_type","first_action","second_action"],
+        "authority_duty_history":["resource_type","resource_key","actor_type","actor_key","action","first_revision","last_revision"],
         "authority_entity_types":["entity_type","id_kind","principal","actor","resource","relationship_node","delegator","delegation_recipient"],
         "authority_roles":["id","role_key","unrestricted"],
         "authority_role_entity_types":["role_id","entity_type"],

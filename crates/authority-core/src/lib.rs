@@ -2,10 +2,12 @@
 //! infrastructure and database drivers.
 #![forbid(unsafe_code)]
 use std::{collections::BTreeMap, marker::PhantomData};
+mod dynamic;
 mod identity;
 mod permissions;
 mod security_identity;
 mod typed;
+pub use dynamic::*;
 pub use identity::*;
 pub use permissions::*;
 pub use security_identity::*;
@@ -53,9 +55,11 @@ pub trait Resource: 'static {
     const FIELDS: &'static [Field];
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Operand {
     Literal(Value),
+    /// Bounded owned text from runtime policy definitions.
+    TextLiteral(std::sync::Arc<str>),
     PrincipalOf(&'static str, Kind),
     Tenant,
     Field(&'static str),
@@ -179,9 +183,10 @@ pub struct Explanation {
     pub decision: Decision,
     pub reason: Reason,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoundOperand {
     Value(Value),
+    TextLiteral(std::sync::Arc<str>),
     Field(&'static str),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +332,18 @@ fn evaluate(p: &Predicate, row: &Row) -> Option<bool> {
     match p {
         Predicate::Constant(v) => Some(*v),
         Predicate::Compare(n, op, rhs) => {
+            if let BoundOperand::TextLiteral(right) = rhs {
+                let Value::Text(left) = row.get(n)? else {
+                    return None;
+                };
+                return match op {
+                    Compare::Eq => Some(*left == right.as_ref()),
+                    Compare::Ne => Some(*left != right.as_ref()),
+                    _ => None,
+                };
+            }
             let right = match rhs {
+                BoundOperand::TextLiteral(_) => unreachable!("handled above"),
                 BoundOperand::Value(v) => Some(*v),
                 BoundOperand::Field(n) => row.get(n).copied(),
             };
@@ -430,6 +446,8 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
             | "authority_resource_grants"
             | "authority_audit_events"
             | "authority_audit_changes"
+            | "authority_duty_conflicts"
+            | "authority_duty_history"
     ) || !identifier(R::TABLE)
         || !identifier(R::AUTHORITY_KEY)
         || R::FIELDS.len() > 256
@@ -476,6 +494,12 @@ fn validate_expr<R: Resource>(
         let kind = field(n)?;
         let other = match rhs {
             Operand::Literal(v) => v.kind(),
+            Operand::TextLiteral(v) => {
+                if v.len() > 4096 || v.contains('\0') {
+                    return Err(Error::InvalidExpression);
+                }
+                Kind::Text
+            }
             Operand::PrincipalOf(alias, kind) => {
                 if !identifier(alias) || !matches!(kind, Kind::Integer | Kind::Uuid) {
                     return Err(Error::InvalidExpression);
@@ -853,6 +877,7 @@ fn bind_expr(
         }
         let operand = match operand {
             Operand::Literal(v) => BoundOperand::Value(*v),
+            Operand::TextLiteral(v) => BoundOperand::TextLiteral(v.clone()),
             Operand::PrincipalOf(alias, kind) => {
                 if principal.entity_type() != *alias || principal.id().as_value().kind() != *kind {
                     return Predicate::Constant(false);

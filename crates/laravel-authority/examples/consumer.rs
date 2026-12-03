@@ -26,6 +26,10 @@ impl Resource for Document {
             kind: Kind::Integer,
         },
         Field {
+            name: "object_kind",
+            kind: Kind::Text,
+        },
+        Field {
             name: "owner_type",
             kind: Kind::Text,
         },
@@ -120,6 +124,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _request_authority = authority
             .clone()
             .with_audit_correlation(Uuid::from_u128(42));
+        let _duties = authority
+            .duties::<Document>()
+            .map_err(|e| format!("{e:?}"))?;
+        let _action = DutyAction::new("approve").map_err(|e| format!("{e:?}"))?;
+        let schema = DynamicSchema::<Document>::new(
+            1,
+            "custom_documents",
+            "object_kind",
+            vec![DynamicField::new("closed", "locked", Kind::Boolean)],
+            vec![("read_custom".into(), Ability::View)],
+        )?;
+        let _dynamic: DynamicPolicy<Document> = authority
+            .dynamic_policy(
+                &schema,
+                "read_custom",
+                &[DynamicRule {
+                    ability: "read_custom".into(),
+                    effect: Effect::Allow,
+                    when: DynamicExpr::Compare {
+                        field: "closed".into(),
+                        op: Compare::Eq,
+                        operand: DynamicOperand::Literal(DynamicValue::Boolean(false)),
+                    },
+                }],
+                64,
+            )
+            .map_err(|e| format!("{e:?}"))?;
         let _rbac = authority.rbac(catalog.clone());
         let _grants = authority.grants(catalog.clone());
         let _relations = authority.relationships();

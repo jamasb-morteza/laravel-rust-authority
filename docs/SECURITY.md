@@ -88,3 +88,15 @@ denial audit, retention and tamper-evident export remain pending. Database
 owners and direct DDL/closure writes are trusted, not covered by the audit
 trigger guarantee. Native relay is outside transactions with host durable
 checkpoint/retry; revision fencing remains independent of event delivery.
+
+
+Dynamic action SoD checks exact actor/resource history in the same mutation
+transaction. Host must correctly bind immutable action semantics and use
+the protected route for every relevant operation; unlabelled protected
+mutations are rejected while any exclusion exists for that resource.
+Tracked history is not automatically erased on deletion. Runtime logical
+schemas cannot choose arbitrary SQL identifiers or remove object and
+tenant constraints. The host supplies trusted storage mapping and immutable
+published schema version; the read-only dynamic adapter deliberately does
+not attach backing-table-wide permission catalogs. No claim of arbitrary
+runtime DDL, full workflow/field policy or general schema administration.

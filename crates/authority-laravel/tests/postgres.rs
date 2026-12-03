@@ -69,6 +69,8 @@ fn fixture_registry(b: AuthorizationBoundary) -> IdentityRegistry {
     for (alias, id_kind) in [
         ("authority_test_files", IdKind::BigInt),
         ("authority_test_composite_files", IdKind::BigInt),
+        ("authority_test_custom_objects", IdKind::BigInt),
+        ("authority_test_custom_standalone", IdKind::Uuid),
         ("authority_test_deals", IdKind::Uuid),
         ("documents", IdKind::BigInt),
         ("team", IdKind::BigInt),
@@ -3331,6 +3333,477 @@ async fn durable_audit_and_events() -> laravel::Result<()> {
     Ok(())
 }
 
+// Dynamic SoD seam: same public MutationPolicy, revision and audit store.
+async fn dynamic_duties() -> laravel::Result<()> {
+    use authority_laravel::DutyAction;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let b2 = boundary(2_i64);
+    let duties = authority.duties::<CompositeFile>()?;
+    let make = DutyAction::new("prepare").unwrap();
+    let approve = DutyAction::new("approve").unwrap();
+    assert!(DutyAction::new("a;drop table").is_err());
+    duties.exclude(b, &make, &approve).await?;
+    let actor = verified_context(b, principal(b, 123456_i64));
+    let contact = verified_context(b, entity(b, "contact", 123456_i64));
+    let foreign = verified_context(b2, principal(b2, 123456_i64));
+    let title = TypedField::<CompositeFile, &'static str>::new("title");
+    let policy = |version| {
+        MutationPolicy::new(
+            authority.policy(
+                version,
+                Ability::Update,
+                vec![Rule::allow(Ability::Update, TypedExpr::always())],
+                4,
+            )?,
+            &["title"],
+            TypedExpr::always(),
+        )
+    };
+    let patch = |v: &str| MutationPatch::new().set_text(title, v);
+    // A configured resource cannot use an unlabelled protected mutation.
+    assert!(
+        policy(2)?
+            .update(
+                &actor,
+                ResourceId::new(1),
+                patch("unlabelled")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    let prepare = policy(2)?.with_duty(make.clone());
+    let confirm = policy(2)?.with_duty(approve.clone());
+    prepare
+        .update(
+            &actor,
+            ResourceId::new(1),
+            patch("prepared")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert!(
+        confirm
+            .update(
+                &actor,
+                ResourceId::new(1),
+                patch("self approved")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    confirm
+        .update(
+            &contact,
+            ResourceId::new(1),
+            patch("independent")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    // Same native ID in a different boundary is not the same resource.
+    policy(1)?
+        .with_duty(approve.clone())
+        .update(
+            &foreign,
+            ResourceId::new(1),
+            patch("foreign approval")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert!(
+        duties
+            .performed(b, ResourceId::new(1), actor.actor(), &make)
+            .await?
+    );
+    assert!(
+        !duties
+            .performed(b, ResourceId::new(1), actor.actor(), &approve)
+            .await?
+    );
+    assert!(
+        duties
+            .performed(b, ResourceId::new(1), contact.actor(), &approve)
+            .await?
+    );
+    // Two conflicting operations submitted concurrently against one row:
+    // revision locking and committed history admit exactly one.
+    let conn = db::default_connection()?;
+    conn.query("INSERT INTO authority_test_composite_files VALUES (1,2,'race',false),(1,3,'rollback',false)").statement().await?;
+    let (a, c) = tokio::join!(
+        prepare.update(
+            &actor,
+            ResourceId::new(2),
+            patch("prepared")?,
+            async |_, _| Ok(true)
+        ),
+        confirm.update(
+            &actor,
+            ResourceId::new(2),
+            patch("approved")?,
+            async |_, _| Ok(true)
+        )
+    );
+    assert_ne!(a.is_ok(), c.is_ok());
+    let rejected = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["title"],
+        TypedField::<CompositeFile, bool>::new("locked").eq(true),
+    )?
+    .with_duty(make.clone());
+    assert!(
+        rejected
+            .update(
+                &actor,
+                ResourceId::new(3),
+                patch("should rollback")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        !duties
+            .performed(b, ResourceId::new(3), actor.actor(), &make)
+            .await?
+    );
+    confirm
+        .update(
+            &actor,
+            ResourceId::new(3),
+            patch("valid approval")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert!(
+        prepare
+            .update(
+                &actor,
+                ResourceId::new(3),
+                patch("reverse conflict")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    // Maintenance can remove a rule but must not silently erase the history.
+    duties.remove_exclusion(b, &approve, &make).await?;
+    confirm
+        .update(
+            &actor,
+            ResourceId::new(1),
+            patch("no longer excluded")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert!(duties.exclude(b, &make, &approve).await.is_err());
+    assert!(
+        duties
+            .performed(b, ResourceId::new(1), actor.actor(), &make)
+            .await?
+    );
+    Ok(())
+}
+
+struct CustomObject;
+impl Resource for CustomObject {
+    type Ability = Ability;
+    type Id = i64;
+    const TABLE: &'static str = "authority_test_custom_objects";
+    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
+    const TENANT_KIND: Option<Kind> = Some(Kind::Integer);
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "tenant_id",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "object_kind",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "number_slot",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "text_slot",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "locked",
+            kind: Kind::Boolean,
+        },
+    ];
+}
+
+async fn dynamic_schema_equivalence() -> laravel::Result<()> {
+    use authority_core::{
+        DynamicExpr, DynamicField, DynamicOperand, DynamicRule, DynamicSchema, DynamicValue,
+    };
+    let conn = db::default_connection()?;
+    conn.query(
+        "CREATE TABLE authority_test_custom_objects(id BIGINT NOT NULL,tenant_id BIGINT NOT NULL,
+        object_kind TEXT NOT NULL,number_slot BIGINT,text_slot TEXT,locked BOOLEAN,
+        PRIMARY KEY(tenant_id,id))",
+    )
+    .statement()
+    .await?;
+    conn.query(
+        "INSERT INTO authority_test_custom_objects VALUES
+        (1,1,'invoices',100,'ready',false),(2,1,'invoices',100,'ready',true),
+        (3,1,'tickets',100,'ready',false),(4,1,'invoices',NULL,'ready',false),
+        (1,2,'invoices',100,'ready',false),(5,1,'invoices',100,'other',false)",
+    )
+    .statement()
+    .await?;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64));
+    let mapping = vec![
+        DynamicField::new("total", "number_slot", Kind::Integer),
+        DynamicField::new("status", "text_slot", Kind::Text),
+        DynamicField::new("closed", "locked", Kind::Boolean),
+    ];
+    let schema = DynamicSchema::<CustomObject>::new(
+        2,
+        "invoices",
+        "object_kind",
+        mapping.clone(),
+        vec![("read_invoice".into(), Ability::View)],
+    )
+    .unwrap();
+    let rules = vec![
+        DynamicRule {
+            ability: "read_invoice".into(),
+            effect: Effect::Allow,
+            when: DynamicExpr::All(vec![
+                DynamicExpr::Compare {
+                    field: "total".into(),
+                    op: Compare::Ge,
+                    operand: DynamicOperand::Literal(DynamicValue::Integer(100)),
+                },
+                DynamicExpr::Compare {
+                    field: "status".into(),
+                    op: Compare::Eq,
+                    operand: DynamicOperand::Literal(DynamicValue::Text("ready".to_owned())),
+                },
+            ]),
+        },
+        DynamicRule {
+            ability: "read_invoice".into(),
+            effect: Effect::Deny,
+            when: DynamicExpr::Compare {
+                field: "closed".into(),
+                op: Compare::Eq,
+                operand: DynamicOperand::Literal(DynamicValue::Boolean(true)),
+            },
+        },
+    ];
+    let policy = authority.dynamic_policy(&schema, "read_invoice", &rules, 4)?;
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    let (ability, compiled) = schema
+        .compile(authority.registry(), "read_invoice", &rules)
+        .unwrap();
+    let plan = compile::<CustomObject>(&ctx, ability, &compiled).unwrap();
+    let row = Row::from([
+        ("id", Value::Integer(1)),
+        ("tenant_id", Value::Integer(1)),
+        ("object_kind", Value::Text("invoices")),
+        ("number_slot", Value::Integer(100)),
+        ("text_slot", Value::Text("ready")),
+        ("locked", Value::Boolean(false)),
+    ]);
+    assert!(plan.check(&row).allowed());
+    let mut other = row.clone();
+    other.insert("object_kind", Value::Text("tickets"));
+    assert!(!plan.check(&other).allowed());
+    let mut missing = row.clone();
+    missing.remove("number_slot");
+    assert!(!plan.check(&missing).allowed());
+    let mut invalid = rules.clone();
+    invalid.push(DynamicRule {
+        ability: "read_invoice".into(),
+        effect: Effect::Allow,
+        when: DynamicExpr::Compare {
+            field: "tenant_id".into(),
+            op: Compare::Eq,
+            operand: DynamicOperand::Literal(DynamicValue::Integer(1)),
+        },
+    });
+    assert!(
+        authority
+            .dynamic_policy(&schema, "read_invoice", &invalid, 4)
+            .is_err()
+    );
+    assert!(
+        authority
+            .dynamic_policy(&schema, "unknown", &rules, 4)
+            .is_err()
+    );
+    assert!(
+        DynamicSchema::<CustomObject>::new(
+            2,
+            "invoices",
+            "object_kind",
+            vec![DynamicField::new("bad", "number_slot", Kind::Text)],
+            vec![("read".into(), Ability::View)]
+        )
+        .is_err()
+    );
+    let stale = DynamicSchema::<CustomObject>::new(
+        1,
+        "invoices",
+        "object_kind",
+        mapping,
+        vec![("read_invoice".into(), Ability::View)],
+    )
+    .unwrap();
+    assert!(
+        authority
+            .dynamic_policy(&stale, "read_invoice", &rules, 4)?
+            .query(&ctx)
+            .await
+            .is_err()
+    );
+    let old = policy.query(&ctx).await?;
+    authority.revisions().mutate(b, async |_| Ok(())).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    let literal = vec![DynamicRule {
+        ability: "read_invoice".into(),
+        effect: Effect::Allow,
+        when: DynamicExpr::Compare {
+            field: "status".into(),
+            op: Compare::Eq,
+            operand: DynamicOperand::Literal(DynamicValue::Text("ready' OR 1=1 --".to_owned())),
+        },
+    }];
+    assert_eq!(
+        authority
+            .dynamic_policy(&schema, "read_invoice", &literal, 4)?
+            .query(&ctx)
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+struct StandaloneCustomObject;
+impl Resource for StandaloneCustomObject {
+    type Ability = Ability;
+    type Id = Uuid;
+    const TABLE: &'static str = "authority_test_custom_standalone";
+    const FIELDS: &'static [Field] = &[
+        Field {
+            name: "id",
+            kind: Kind::Uuid,
+        },
+        Field {
+            name: "object_kind",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_type",
+            kind: Kind::Text,
+        },
+        Field {
+            name: "owner_bigint",
+            kind: Kind::Integer,
+        },
+        Field {
+            name: "owner_uuid",
+            kind: Kind::Uuid,
+        },
+    ];
+}
+async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
+    use authority_core::{DynamicExpr, DynamicField, DynamicRule, DynamicSchema};
+    let b = BoundaryConfig::new("dynamic_standalone", "primary", BoundaryMode::Standalone)
+        .unwrap()
+        .resolve(None)
+        .unwrap();
+    let authority = authority_for(b);
+    authority.revisions().initialize(b, 1).await?;
+    let conn = db::default_connection()?;
+    conn.query("CREATE TABLE authority_test_custom_standalone(
+        id UUID PRIMARY KEY,object_kind TEXT NOT NULL,owner_type TEXT NOT NULL,owner_bigint BIGINT,owner_uuid UUID)").statement().await?;
+    let a = Uuid::from_u128(1);
+    let c = Uuid::from_u128(2);
+    let u = Uuid::from_u128(3);
+    let other = Uuid::from_u128(4);
+    let malformed = Uuid::from_u128(5);
+    let native = Uuid::from_u128(42);
+    db::query!(
+        conn,
+        "INSERT INTO authority_test_custom_standalone VALUES
+        ({a},'deals','user',42,NULL),({c},'deals','contact',42,NULL),
+        ({u},'deals','uuid_user',NULL,{native}),({other},'tasks','uuid_user',NULL,{native}),
+        ({malformed},'deals','uuid_user',42,{native})"
+    )
+    .statement()
+    .await?;
+    let schema = DynamicSchema::<StandaloneCustomObject>::new(
+        1,
+        "deals",
+        "object_kind",
+        vec![
+            DynamicField::new("owner_kind", "owner_type", Kind::Text),
+            DynamicField::new("owner_number", "owner_bigint", Kind::Integer),
+            DynamicField::new("owner_guid", "owner_uuid", Kind::Uuid),
+        ],
+        vec![("read_deal".into(), Ability::View)],
+    )
+    .unwrap();
+    let rules = [DynamicRule {
+        ability: "read_deal".into(),
+        effect: Effect::Allow,
+        when: DynamicExpr::IdentityPrincipal {
+            entity_type_field: "owner_kind".into(),
+            bigint_id_field: "owner_number".into(),
+            uuid_id_field: "owner_guid".into(),
+        },
+    }];
+    let policy = authority.dynamic_policy(&schema, "read_deal", &rules, 4)?;
+    let user = verified_context(b, principal(b, 42_i64));
+    let contact = verified_context(b, entity(b, "contact", 42_i64));
+    let uuid = verified_context(b, principal(b, native));
+    assert_eq!(
+        policy.query(&user).await?.ids_after(None, 100).await?,
+        vec![a]
+    );
+    assert_eq!(
+        policy.query(&contact).await?.ids_after(None, 100).await?,
+        vec![c]
+    );
+    assert_eq!(
+        policy.query(&uuid).await?.ids_after(None, 100).await?,
+        vec![u]
+    );
+    let old = policy.query(&uuid).await?;
+    authority.revisions().publish(b, 2).await?;
+    assert_eq!(old.count().await?, 0);
+    assert!(policy.query(&uuid).await.is_err());
+    Ok(())
+}
+
 struct FilePolicy;
 #[policy]
 impl FilePolicy {
@@ -3481,6 +3954,9 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
         Box::pin(mutation_and_scope_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;
+        Box::pin(dynamic_duties()).await?;
+        Box::pin(dynamic_schema_equivalence()).await?;
+        Box::pin(dynamic_standalone_equivalence()).await?;
         Box::pin(uuid_equivalence()).await?;
         Box::pin(standalone_identity_equivalence()).await?;
         // An unprovisioned mapped ability must not silently bypass its Deny

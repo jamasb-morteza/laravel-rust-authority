@@ -169,6 +169,17 @@ page the committed feed and dispatch native AuthorizationRevisionChanged
 events, persisting their own checkpoint after success. No automatic
 delivery or exactly-once claim. See docs/AUDIT-AND-EVENTS.md.
 
+## Dynamic record duties and runtime schemas
+
+Record-level duty exclusions constrain conflicting workflow actions by the
+same actor on one record, with history recorded in the existing mutation
+and audit transaction. Runtime logical object schemas map custom field
+and ability names to trusted typed backing storage; mandatory object
+discrimination and bounded structured rules use the existing validated
+policy IR and native revision-fenced read path. These are initial slices,
+not arbitrary runtime DDL or a full workflow engine. See
+docs/DYNAMIC-DUTIES.md and docs/DYNAMIC-SCHEMAS.md.
+
 ## Verification
 
 ~~~sh

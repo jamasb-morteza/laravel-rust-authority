@@ -33,3 +33,8 @@
   snapshots, typed actor/approval attribution and optional correlation UUID.
 - Committed audit feed and native Laravel revision event relay with explicit
   replay cursor; rollback and listener failure tested.
+
+- Transactional record-level dynamic separation of duties for labelled
+  protected updates, durable action history and concurrent conflict checks.
+- Runtime logical object schema and bounded structured rules on typed
+  backing resources, shared IR, polymorphic owner and revision-fenced reads.

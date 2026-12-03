@@ -12,6 +12,8 @@ use std::marker::PhantomData;
 
 mod administration;
 mod audit;
+mod duties;
+mod dynamic;
 mod fact_administration;
 mod fields;
 mod grants;
@@ -21,6 +23,8 @@ mod relationships;
 mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
+pub use duties::{DutyAction, DutyStore};
+pub use dynamic::DynamicPolicy;
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{FieldReadPolicy, ReadableAttribute};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
@@ -158,6 +162,23 @@ impl Authority {
         AuditStore::new(self.clone())
     }
 
+    /// Compile a runtime logical object's policy through the existing
+    /// versioned read path. No catalog-wide permissions on backing storage.
+    pub fn dynamic_policy<R: Resource>(
+        &self,
+        schema: &authority_core::DynamicSchema<R>,
+        ability: &str,
+        rules: &[authority_core::DynamicRule],
+        capacity: usize,
+    ) -> laravel::Result<DynamicPolicy<R>> {
+        DynamicPolicy::new(self.clone(), schema, ability, rules, capacity)
+    }
+
+    pub fn duties<R: Resource>(&self) -> laravel::Result<DutyStore<R>> {
+        self.validate_resource::<R>()?;
+        Ok(DutyStore::new(self.clone()))
+    }
+
     pub fn revisions(&self) -> RevisionStore {
         RevisionStore::new(self.clone())
     }
@@ -243,6 +264,7 @@ fn lower(connection: &db::AnyConnection, p: &Predicate) -> Condition {
             let lhs = col(n);
             let rhs = match rhs {
                 BoundOperand::Value(v) => value_expr(*v),
+                BoundOperand::TextLiteral(v) => expr(v.to_string()),
                 BoundOperand::Field(n) => col(n),
             };
             match op {

@@ -119,6 +119,7 @@ pub struct MutationPolicy<R: Resource> {
     before: VersionedPolicy<R>,
     after: ValidatedPolicy<R>,
     writable: BTreeSet<&'static str>,
+    duty: Option<crate::DutyAction>,
 }
 
 impl<R: Resource> MutationPolicy<R> {
@@ -145,7 +146,15 @@ impl<R: Resource> MutationPolicy<R> {
             before,
             after,
             writable: fields,
+            duty: None,
         })
+    }
+
+    /// Bind an immutable host-configured workflow action. The requester
+    /// cannot choose or change this label through the patch.
+    pub fn with_duty(mut self, action: crate::DutyAction) -> Self {
+        self.duty = Some(action);
+        self
     }
 
     /// Verify current host actor/membership inside the same root transaction,
@@ -203,6 +212,7 @@ impl<R: Resource> MutationPolicy<R> {
             if execute_select(tx,&lock_sql).await?.len()!=1 {
                 return Err(abort_with(404,"Resource not found"));
             }
+            crate::duties::check(tx,boundary,context.actor(),id,self.duty.as_ref()).await?;
             // Re-evaluate every permission including grant statement-time expiry
             // after any lock wait, in the same statement that changes the row.
             // In shared-database tenancy, a domain ID need only be unique
@@ -224,6 +234,7 @@ impl<R: Resource> MutationPolicy<R> {
             if execute_select(tx,&post_sql).await?.len()!=1 {
                 return Err(abort_with(403,"Mutation postcondition rejected"));
             }
+            if let Some(action)=&self.duty { crate::duties::record(tx,boundary,context.actor(),id,action,revision).await?; }
             Ok(())
         }).await
     }

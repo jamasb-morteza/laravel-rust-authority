@@ -69,3 +69,14 @@ authority_audit_changes: identity ID, composite event FK, fact table,
 operation and allowlisted before/after JSONB. Trigger capture is restricted
 to authoritative security facts and requires the current transaction's
 envelope. No host model data or closure snapshots. See AUDIT-AND-EVENTS.md.
+
+
+## Dynamic duties and logical schemas
+
+authority_duty_conflicts: boundary/resource alias and sorted action pair.
+authority_duty_history: full boundary/resource/actor identity and action
+key, first and last successful revisions referencing audit envelopes.
+Both are audited authoritative facts. History survives domain deletion;
+no automatic reset. Runtime logical schema definitions currently reside
+in the trusted host, mapped to declared native columns; no schema registry
+or dynamic storage migration introduced.

@@ -88,3 +88,18 @@ publication, native Laravel EventFake and real failing listener/replay.
 Integration runs with the default stack; large async test stages and the
 generic mutation transaction are boxed to bound debug stack frames.
 No performance or independent review claim.
+
+
+## Dynamic duties and logical schema regression
+
+PostgreSQL: record-specific action conflict in either order, unlabelled
+mutation rejected, independent typed actors and tenant-local key isolation,
+concurrent conflicting actions, rollback after failed postcondition,
+history inspection, exclusion removal and conflicting history rejection.
+Dynamic schemas: logical object and tenant isolation, deny precedence,
+NULL fail-closed, runtime text bindings, shared in-memory/SQL predicate,
+stale revision/version and unknown/mismatched schema rejection. Core tests
+cover inactive rules, bounded depth/size, duplicate mappings, invalid
+fields, unknown principal, standalone tenant operand, and owned text.
+Standalone UUID resources and polymorphic owner shape are tested in the
+integration suite. No large-history performance or fuzz claim.
