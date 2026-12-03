@@ -140,3 +140,14 @@ across all branches. No source state supplied by client or snapshot values
 exposed in audit. Host must route protected changes through correctly
 configured policies and preserve security invariants in direct SQL and
 deferred triggers. See STATE-TRANSITIONS.md.
+
+
+Dynamic catalogs are release/object/ability-specific, not backing-table
+wide. The host fixes the discriminator; catalog binding also adds the
+mandatory object condition. Reserved generated permission and relation
+names cannot be selected through ordinary static catalogs or relationship
+fact operations. Dynamic fact changes enforce current release and target
+row identity under writer locks, but caller authorization remains trusted
+host maintenance. Explicit reset disables old Allows AND Denies; do not
+use it as automatic retry. Plan impact and re-provisioning. No dynamic
+delegation or cross-object relation export.

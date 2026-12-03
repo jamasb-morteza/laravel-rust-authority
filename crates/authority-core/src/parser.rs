@@ -11,6 +11,8 @@ pub trait DynamicResource: Resource {
     /// Bump when host ability-slot semantics or backing storage contract
     /// change, and publish a new authorization release.
     const CONTRACT_VERSION: u32;
+    /// Immutable host-declared discriminator for every logical object.
+    const OBJECT_DISCRIMINATOR: &'static str;
 
     fn ability_slot(name: &str) -> Option<Self::Ability>;
 }
@@ -53,6 +55,14 @@ impl std::fmt::Display for ManifestDiagnostic {
 }
 impl std::error::Error for ManifestDiagnostic {}
 
+/// Explicit opt-in to a release/object/ability-specific permission catalog.
+#[derive(Debug, Clone)]
+pub struct DynamicPermissionSpec {
+    pub ability: String,
+    pub relationships: bool,
+    pub grants: bool,
+}
+
 /// Parsed logical definition, intentionally not an executable policy.
 /// Construct only via bounded parser. Physical mapping and every rule are
 /// validated against the host resource/registry before execution.
@@ -62,6 +72,7 @@ pub struct DynamicManifest {
     fields: Vec<DynamicField>,
     abilities: Vec<(String, String)>,
     rules: Vec<DynamicRule>,
+    permissions: Vec<DynamicPermissionSpec>,
 }
 impl DynamicManifest {
     pub fn parse(source: &str) -> Result<Self, ParseDiagnostic> {
@@ -69,6 +80,13 @@ impl DynamicManifest {
     }
     pub fn object_key(&self) -> &str {
         &self.object
+    }
+
+    pub fn discriminator(&self) -> &str {
+        &self.discriminator
+    }
+    pub fn permissions(&self) -> &[DynamicPermissionSpec] {
+        &self.permissions
     }
 
     fn build_schema<R: DynamicResource>(
@@ -88,6 +106,9 @@ impl DynamicManifest {
         if !mode_matches || R::CONTRACT_VERSION == 0 {
             return Err(ManifestDiagnostic::InvalidSchema(Error::BoundaryMismatch));
         }
+        if self.discriminator != R::OBJECT_DISCRIMINATOR {
+            return Err(ManifestDiagnostic::InvalidSchema(Error::InvalidSchema));
+        }
         let abilities = self
             .abilities
             .iter()
@@ -97,6 +118,13 @@ impl DynamicManifest {
                     .ok_or(ManifestDiagnostic::InvalidAbilitySlot)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = std::collections::BTreeSet::new();
+        if self.permissions.iter().any(|p| {
+            !seen.insert(p.ability.as_str())
+                || !self.abilities.iter().any(|(name, _)| name == &p.ability)
+        }) {
+            return Err(ManifestDiagnostic::InvalidPolicy(Error::InvalidExpression));
+        }
         let schema = DynamicSchema::<R>::new(
             version,
             &self.object,
@@ -256,6 +284,7 @@ impl<'a> Parser<'a> {
         let discriminator = self.ident()?;
         self.expect(";")?;
         let (mut fields, mut abilities, mut rules) = (Vec::new(), Vec::new(), Vec::new());
+        let mut permissions = Vec::new();
         loop {
             self.ws();
             if self.rest().is_empty() {
@@ -274,6 +303,18 @@ impl<'a> Parser<'a> {
                     return Err(self.error(PolicyDiagnostic::ComplexityLimit));
                 }
                 abilities.push((self.ident()?, self.ident()?));
+            } else if self.word("permission") {
+                if permissions.len() >= 64 {
+                    return Err(self.error(PolicyDiagnostic::ComplexityLimit));
+                }
+                let ability = self.ident()?;
+                let relationships = self.word("relationships");
+                let grants = self.word("grants");
+                permissions.push(DynamicPermissionSpec {
+                    ability,
+                    relationships,
+                    grants,
+                });
             } else {
                 let effect = if self.word("allow") {
                     Effect::Allow
@@ -303,6 +344,7 @@ impl<'a> Parser<'a> {
             fields,
             abilities,
             rules,
+            permissions,
         })
     }
     fn node(&mut self, depth: usize) -> Result<(), ParseDiagnostic> {
@@ -591,6 +633,7 @@ mod semantic_tests {
     }
     impl DynamicResource for Object {
         const CONTRACT_VERSION: u32 = 1;
+        const OBJECT_DISCRIMINATOR: &'static str = "kind";
         fn ability_slot(name: &str) -> Option<Ability> {
             match name {
                 "view" => Some(Ability::Read),
@@ -671,5 +714,66 @@ mod semantic_tests {
         }
         let manifest = DynamicManifest::parse("object invoices discriminator kind;").unwrap();
         assert!(manifest.schema::<Object>(1, &registry).is_err());
+    }
+    #[test]
+    fn published_permission_paths_are_scoped_and_validate_all_declarations() {
+        use crate::{Decision, Permission, PermissionCatalog, Rule, TypedExpr, ValidatedPolicy};
+        let registry = registry();
+        let boundary = registry.config().resolve(None).unwrap();
+        let identity = registry.resolve(boundary, "user", 7_i64.into()).unwrap();
+        let context = registry.from_verified_direct_actor(identity).unwrap();
+        let source =
+            format!("{DECLARATIONS} permission read relationships grants; permission write;");
+        let manifest = DynamicManifest::parse(&source).unwrap();
+        assert_eq!(manifest.permissions().len(), 2);
+        assert!(manifest.permissions()[0].relationships && manifest.permissions()[0].grants);
+        assert!(manifest.compile::<Object>(2, &registry, "read").is_ok());
+        let catalog = PermissionCatalog::<Object>::for_dynamic_object(
+            Ability::Read,
+            2,
+            "invoices",
+            "read",
+            Some(13),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.key_for(Ability::Read),
+            Some("dynamic.v2.invoices.read")
+        );
+        assert_eq!(catalog.relation_for(Ability::Read), Some("dynamic-13"));
+        assert!(!catalog.delegation_for(Ability::Read));
+        let policy = ValidatedPolicy::new(vec![Rule::allow(
+            Ability::Read,
+            TypedExpr::<Object>::always(),
+        )])
+        .unwrap();
+        let plan = policy
+            .bind_with_permissions(&context, Ability::Read, &catalog)
+            .unwrap();
+        assert!(plan.requires_permission_state());
+        let matching = Row::from([("kind", Value::Text("invoices"))]);
+        let foreign = Row::from([("kind", Value::Text("tickets"))]);
+        assert_eq!(plan.check(&matching), Decision::Indeterminate);
+        assert!(!plan.check(&foreign).allowed());
+        assert!(
+            PermissionCatalog::<Object>::new(vec![Permission::new(
+                Ability::Read,
+                "dynamic.v2.invoices.read"
+            )])
+            .is_err()
+        );
+        for tail in [
+            "permission missing;",
+            "permission read; permission read grants;",
+        ] {
+            let invalid = DynamicManifest::parse(&format!("{DECLARATIONS} {tail}")).unwrap();
+            assert!(invalid.schema::<Object>(1, &registry).is_err());
+        }
+        let wrong = DynamicManifest::parse(
+            "object invoices discriminator status; ability read view; permission read;",
+        )
+        .unwrap();
+        assert!(wrong.schema::<Object>(1, &registry).is_err());
     }
 }

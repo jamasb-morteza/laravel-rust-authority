@@ -216,6 +216,18 @@ transaction evaluates the proposed patch and actual stored state against
 the locked original, preserving existing permissions, target checks, SoD,
 revision and audit. See docs/STATE-TRANSITIONS.md.
 
+## Dynamic object-specific permissions
+
+Optional dynamic-policy manifests may declare permission paths for each
+logical object and ability: RBAC/direct permissions, optional ReBAC
+relationships and GBAC resource grants. Existing typed ABAC, mandatory
+object/tenant predicates and explicit Deny remain authoritative. Catalogs
+are provisioned in the immutable release transaction; loaded policies
+expose trusted revisioned fact administration. New releases use distinct
+permission namespaces and require explicit reset of prior dynamic facts.
+See docs/DYNAMIC-SCHEMAS.md for the fixed discriminator contract,
+administrative trust requirements and release migration limitations.
+
 ## Verification
 
 ~~~sh

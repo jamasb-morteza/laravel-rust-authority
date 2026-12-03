@@ -104,3 +104,12 @@ resource type and historical audit event. Insert-only publication trigger
 requires the active audited transaction and version. Historical source is
 not copied into audit changes. The active release is authority_boundaries'
 policy_version; no second mutable active pointer.
+
+
+Published logical permission entries reuse authority_permissions and
+the existing role/direct permission facts, relationship tuples/closure
+and resource grant tables. Keys include dynamic.v<release>.<object>.<ability>
+within the existing boundary/backing resource namespace. Generated
+terminal relation names use dynamic-<permission_id>. Historical facts
+remain inert outside their release and retain audit lineage; explicit
+retention/compaction remains pending. No new table.

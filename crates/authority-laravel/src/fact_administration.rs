@@ -138,6 +138,12 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
         catalog: PermissionCatalog<R>,
         action: FactAdminAction,
     ) -> laravel::Result<Self> {
+        if catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
         policy.authority().validate_resource::<R>()?;
         Ok(Self {
             policy,

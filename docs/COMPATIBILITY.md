@@ -25,3 +25,12 @@ persistent registry adapter. Initial migrations include the registry table
 even when the feature is not enabled. Host DynamicResource::CONTRACT_VERSION
 and exact backing contract must match the published release. No new
 third-party dependency.
+
+
+DynamicResource now requires OBJECT_DISCRIMINATOR in addition to
+CONTRACT_VERSION. Published backing contract label manifest2 includes
+this column; republish pre-release manifest1 definitions. Permission
+and bound relationship keys support owned runtime names; Permission
+is Clone rather than Copy, with_relation is no longer const, and key
+accessors borrow from their catalog. Existing static constructor usage
+is otherwise unchanged. dynamic. and dynamic- prefixes are reserved.

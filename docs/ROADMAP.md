@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, object-specific permissions, advanced organizational/target scopes, field permission catalogs, advanced cross-record/nullable transitions and typestate, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, field permission catalogs, advanced cross-record/nullable transitions and typestate, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -286,3 +286,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   merge/bulk and transaction-branded proofs remain pending.
 - Next: dynamic object-specific RBAC/ReBAC/GBAC (AUTH-F04), advanced field
   authorization (AUTH-F03), authorized resource types (AUTH-F09).
+
+## Dynamic object-specific permission paths (2026-12-04)
+
+- AUTH-F04: published manifest permission declarations enable direct and
+  inherited RBAC, optional direct/userset ReBAC and non-delegable
+  direct/userset GBAC in the existing shared predicate IR. Stable typed
+  backing resource discriminator fixed by DynamicResource; dynamic
+  permission keys and generated terminal relations isolated by boundary,
+  backing resource, release, object and logical ability. Catalog provision
+  atomic with publication. Trusted fact operations require current
+  release, exact object/tenant row and shared revision/audit discipline.
+  Ordinary static catalog/relationship/grant paths cannot reuse reserved
+  dynamic namespaces. Explicit Deny and Require still constrain Allow.
+- New release permission facts do not implicitly carry forward.
+  publish rejects replacing a permission-enabled release;
+  publish_reset_permissions is explicit trusted replacement, disabling
+  old Allows AND Denies. No same-name object resurrection. Atomic fact
+  migration/retention, guarded dynamic fact administration, delegation
+  and impact tooling remain pending. Backing ABI manifest2; old manifests
+  must be re-published. No additional persistence tables or dependency.
+- See DYNAMIC-SCHEMAS.md and ADR 0019. Next: AUTH-F03 advanced field
+  authorization, including dynamic object field policies, then AUTH-F09
+  transaction-branded authorized resource types.

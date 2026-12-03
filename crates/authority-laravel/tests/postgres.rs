@@ -3859,6 +3859,7 @@ impl Resource for CustomObject {
 #[cfg(feature = "dynamic-policy")]
 impl DynamicResource for CustomObject {
     const CONTRACT_VERSION: u32 = 1;
+    const OBJECT_DISCRIMINATOR: &'static str = "object_kind";
     fn ability_slot(name: &str) -> Option<Ability> {
         match name {
             "view" => Some(Ability::View),
@@ -3882,6 +3883,7 @@ impl Resource for ChangedCustomObject {
 #[cfg(feature = "dynamic-policy")]
 impl DynamicResource for ChangedCustomObject {
     const CONTRACT_VERSION: u32 = 2;
+    const OBJECT_DISCRIMINATOR: &'static str = "object_kind";
     fn ability_slot(name: &str) -> Option<Ability> {
         CustomObject::ability_slot(name)
     }
@@ -4131,6 +4133,308 @@ async fn dynamic_schema_equivalence() -> laravel::Result<()> {
 }
 
 #[cfg(feature = "dynamic-policy")]
+async fn dynamic_permissions_equivalence() -> laravel::Result<()> {
+    let b = boundary(73_i64);
+    let authority = bigint_authority();
+    initialize(b, 1).await?;
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let contact = verified_context(b, entity(b, "contact", 7_i64)).await?;
+    let outsider = verified_context(b, principal(b, 8_i64)).await?;
+    let conn = db::default_connection()?;
+    conn.query(
+        "INSERT INTO authority_test_custom_objects VALUES
+        (1,73,'invoices',100,'ready',false),(2,73,'invoices',100,'ready',true),
+        (3,73,'tickets',100,'ready',false),(4,73,'invoices',50,'ready',false),
+        (5,73,'invoices',100,'ready',false),(6,73,'invoices',100,'ready',false)",
+    )
+    .statement()
+    .await?;
+    let registry = authority.dynamic_schemas();
+    let source = "object invoices discriminator object_kind; field closed boolean locked;
+        field total integer number_slot; ability read view; ability edit update;
+        permission read relationships grants; permission edit;
+        require read when total >= 100; deny read when closed == true;";
+    let tickets = "object tickets discriminator object_kind; ability read view; permission read relationships grants;";
+    let prepare = || registry.prepare::<CustomObject>(source);
+    let prepare_tickets = || registry.prepare::<CustomObject>(tickets);
+    assert!(
+        registry
+            .prepare::<CustomObject>(
+                "object invoices discriminator object_kind; ability read view; permission wrong;"
+            )
+            .is_err()
+    );
+    assert!(registry.prepare::<CustomObject>("object invoices discriminator object_kind; ability read view; permission read; permission read grants;").is_err());
+    assert!(
+        PermissionCatalog::<CustomObject>::new(vec![Permission::new(
+            Ability::View,
+            "dynamic.v2.invoices.read"
+        )])
+        .is_err()
+    );
+    assert!(
+        PermissionCatalog::<CustomObject>::new(vec![
+            Permission::new(Ability::View, "custom.read").with_relation("dynamic-1")
+        ])
+        .is_err()
+    );
+    registry
+        .publish(b, 1, 2, &[prepare()?, prepare_tickets()?])
+        .await?;
+    assert!(
+        registry
+            .prepare::<CustomObject>(
+                "object invoices discriminator text_slot; ability read view; permission read;"
+            )
+            .is_err()
+    );
+    let forged = PermissionCatalog::<CustomObject>::for_dynamic_object(
+        Ability::View,
+        2,
+        "invoices",
+        "read",
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(
+        authority
+            .policy_with_permissions(
+                2,
+                Ability::View,
+                vec![Rule::allow(Ability::View, TypedExpr::always())],
+                forged.clone(),
+                4
+            )
+            .is_err()
+    );
+    assert!(authority.rbac(forged.clone()).provision(b).await.is_err());
+    assert!(
+        authority
+            .grants(forged)
+            .issue(
+                b,
+                ResourceId::new(1),
+                Ability::View,
+                RelationshipSubject::principal(ctx.actor()),
+                GrantTerms::allow()
+            )
+            .await
+            .is_err()
+    );
+    let invoice = registry
+        .load::<CustomObject>(b, "invoices", "read", 8)
+        .await?;
+    let ticket = registry
+        .load::<CustomObject>(b, "tickets", "read", 8)
+        .await?;
+    let edit = registry
+        .load::<CustomObject>(b, "invoices", "edit", 8)
+        .await?;
+    let rbac = authority.rbac(
+        PermissionCatalog::<CustomObject>::new(vec![Permission::new(Ability::View, "custom.read")])
+            .unwrap(),
+    );
+    rbac.provision(b).await?;
+    let role = rbac.create_role(b, "dynamic_invoice_reader").await?;
+    let child = rbac.create_role(b, "dynamic_invoice_child").await?;
+    rbac.inherit_role(b, child, role).await?;
+    rbac.assign_role(b, ctx.actor(), child).await?;
+    rbac.grant_role_permission(b, role, Ability::View).await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    invoice.change_role_permission(role, true).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    assert_eq!(ticket.query(&ctx).await?.count().await?, 0);
+    assert_eq!(edit.query(&ctx).await?.count().await?, 0);
+    assert_eq!(invoice.query(&contact).await?.count().await?, 0);
+    invoice
+        .change_direct_permission(ctx.actor(), Some(PermissionEffect::Deny))
+        .await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    invoice.change_direct_permission(ctx.actor(), None).await?;
+    let old = invoice.query(&ctx).await?;
+    invoice.change_role_permission(role, false).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    invoice
+        .change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    assert_eq!(ticket.query(&ctx).await?.count().await?, 0);
+    invoice.change_direct_permission(ctx.actor(), None).await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    let subject = RelationshipSubject::principal(ctx.actor());
+    let contact_subject = RelationshipSubject::principal(contact.actor());
+    let group = entity(b, "team", 731_i64);
+    let graph = authority.relationships();
+    graph.grant(b, subject, "member", group).await?;
+    let userset = RelationshipSubject::userset(group, "member");
+    assert!(
+        invoice
+            .change_relationship(ResourceId::new(3), subject, true)
+            .await
+            .is_err()
+    );
+    assert!(
+        invoice
+            .change_relationship(ResourceId::new(999), subject, true)
+            .await
+            .is_err()
+    );
+    assert!(
+        graph
+            .grant(
+                b,
+                subject,
+                "dynamic-1",
+                resource::<CustomObject>(b, ResourceId::new(1))
+            )
+            .await
+            .is_err()
+    );
+    invoice
+        .change_relationship(ResourceId::new(1), subject, true)
+        .await?;
+    invoice
+        .change_relationship(ResourceId::new(5), userset, true)
+        .await?;
+    ticket
+        .change_relationship(ResourceId::new(3), contact_subject, true)
+        .await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 5]
+    );
+    assert_eq!(ticket.query(&ctx).await?.count().await?, 0);
+    assert_eq!(
+        ticket.query(&contact).await?.ids_after(None, 100).await?,
+        vec![3]
+    );
+    assert_eq!(invoice.query(&contact).await?.count().await?, 0);
+    graph.revoke(b, subject, "member", group).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    assert!(
+        invoice
+            .issue_grant(ResourceId::new(3), subject, GrantTerms::allow())
+            .await
+            .is_err()
+    );
+    let g = invoice
+        .issue_grant(ResourceId::new(6), subject, GrantTerms::allow())
+        .await?;
+    let deny = invoice
+        .issue_grant(ResourceId::new(1), subject, GrantTerms::deny())
+        .await?;
+    let ticket_grant = ticket
+        .issue_grant(ResourceId::new(3), subject, GrantTerms::allow())
+        .await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![6]
+    );
+    assert_eq!(
+        ticket.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![3]
+    );
+    assert!(ticket.revoke_grant(g).await.is_err());
+    assert!(invoice.revoke_grant(ticket_grant).await.is_err());
+    invoice.revoke_grant(deny).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 6]
+    );
+    invoice.revoke_grant(g).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    assert_eq!(invoice.query(&outsider).await?.count().await?, 0);
+    invoice
+        .change_relationship(ResourceId::new(1), subject, false)
+        .await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    graph.grant(b, subject, "member", group).await?;
+    let group_grant = invoice
+        .issue_grant(ResourceId::new(5), userset, GrantTerms::allow())
+        .await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![5]
+    );
+    assert_eq!(invoice.query(&contact).await?.count().await?, 0);
+    graph.revoke(b, subject, "member", group).await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    // The ordinary static grant interface must not revoke a dynamic fact.
+    let static_grants = authority.grants(
+        PermissionCatalog::<CustomObject>::new(vec![
+            Permission::new(Ability::View, "custom.read").with_grants(),
+        ])
+        .unwrap(),
+    );
+    assert!(static_grants.revoke(b, group_grant).await.is_err());
+    invoice.revoke_grant(group_grant).await?;
+    // Persisted facts must never reappear after an omitted/recreated object.
+    invoice.change_role_permission(role, true).await?;
+    invoice
+        .change_relationship(ResourceId::new(5), subject, true)
+        .await?;
+    invoice
+        .issue_grant(ResourceId::new(6), subject, GrantTerms::allow())
+        .await?;
+    let old = invoice.query(&ctx).await?;
+    assert!(
+        registry
+            .publish(b, 2, 3, &[prepare_tickets()?])
+            .await
+            .is_err()
+    );
+    assert_eq!(old.ids_after(None, 100).await?, vec![1, 5, 6]);
+    registry
+        .publish_reset_permissions(b, 2, 3, &[prepare_tickets()?])
+        .await?;
+    assert_eq!(old.count().await?, 0);
+    assert!(invoice.change_role_permission(role, false).await.is_err());
+    assert!(
+        invoice
+            .issue_grant(ResourceId::new(1), subject, GrantTerms::allow())
+            .await
+            .is_err()
+    );
+    registry
+        .publish_reset_permissions(b, 3, 4, &[prepare()?, prepare_tickets()?])
+        .await?;
+    let fresh = registry
+        .load::<CustomObject>(b, "invoices", "read", 8)
+        .await?;
+    assert_eq!(fresh.query(&ctx).await?.count().await?, 0);
+    fresh.change_role_permission(role, true).await?;
+    assert_eq!(
+        fresh.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    assert_eq!(
+        registry
+            .load::<CustomObject>(b, "tickets", "read", 8)
+            .await?
+            .query(&ctx)
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+#[cfg(feature = "dynamic-policy")]
 struct StandaloneCustomObject;
 #[cfg(feature = "dynamic-policy")]
 impl Resource for StandaloneCustomObject {
@@ -4163,6 +4467,7 @@ impl Resource for StandaloneCustomObject {
 #[cfg(feature = "dynamic-policy")]
 impl DynamicResource for StandaloneCustomObject {
     const CONTRACT_VERSION: u32 = 1;
+    const OBJECT_DISCRIMINATOR: &'static str = "object_kind";
     fn ability_slot(name: &str) -> Option<Ability> {
         (name == "view").then_some(Ability::View)
     }
@@ -4197,7 +4502,7 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
     let manifest=registry.prepare::<StandaloneCustomObject>(
         "object deals discriminator object_kind; field owner_kind text owner_type;
          field owner_number integer owner_bigint; field owner_guid uuid owner_uuid;
-         ability read_deal view; allow read_deal when identity_principal(owner_kind,owner_number,owner_guid);"
+         ability read_deal view; permission read_deal relationships grants; allow read_deal when identity_principal(owner_kind,owner_number,owner_guid);"
     )?;
     registry.publish(b, 1, 2, &[manifest]).await?;
     let policy = registry
@@ -4218,6 +4523,57 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
         policy.query(&uuid).await?.ids_after(None, 100).await?,
         vec![u]
     );
+    policy
+        .change_direct_permission(contact.actor(), Some(PermissionEffect::Deny))
+        .await?;
+    assert_eq!(policy.query(&contact).await?.count().await?, 0);
+    policy
+        .change_direct_permission(contact.actor(), None)
+        .await?;
+    assert_eq!(
+        policy.query(&contact).await?.ids_after(None, 100).await?,
+        vec![c]
+    );
+    let grant = policy
+        .issue_grant(
+            ResourceId::new(u),
+            RelationshipSubject::principal(user.actor()),
+            GrantTerms::allow(),
+        )
+        .await?;
+    assert_eq!(
+        policy.query(&user).await?.ids_after(None, 100).await?,
+        vec![a, u]
+    );
+    assert!(
+        policy
+            .issue_grant(
+                ResourceId::new(other),
+                RelationshipSubject::principal(user.actor()),
+                GrantTerms::allow()
+            )
+            .await
+            .is_err()
+    );
+    policy.revoke_grant(grant).await?;
+    policy
+        .change_relationship(
+            ResourceId::new(c),
+            RelationshipSubject::principal(uuid.actor()),
+            true,
+        )
+        .await?;
+    assert_eq!(
+        policy.query(&uuid).await?.ids_after(None, 100).await?,
+        vec![c, u]
+    );
+    policy
+        .change_relationship(
+            ResourceId::new(c),
+            RelationshipSubject::principal(uuid.actor()),
+            false,
+        )
+        .await?;
     let old = policy.query(&uuid).await?;
     authority.revisions().publish(b, 3).await?;
     assert_eq!(old.count().await?, 0);
@@ -5196,6 +5552,8 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(dynamic_duties()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_schema_equivalence()).await?;
+        #[cfg(feature="dynamic-policy")]
+        Box::pin(dynamic_permissions_equivalence()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_standalone_equivalence()).await?;
         Box::pin(uuid_equivalence()).await?;

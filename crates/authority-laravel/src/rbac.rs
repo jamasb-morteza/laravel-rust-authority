@@ -214,6 +214,13 @@ impl<R: Resource> RbacStore<R> {
     /// Register immutable permission keys for this tenant. Repeated calls are
     /// idempotent; permission keys must never be reused for changed semantics.
     pub async fn provision(&self, tenant: AuthorizationBoundary) -> laravel::Result<()> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         let boundary_key = tenant.key();
         let resource_key = self.catalog.resource_key();
         let entries = self.catalog.entries().to_vec();
@@ -671,6 +678,13 @@ impl<R: Resource> RbacStore<R> {
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         self.authority
             .revisions()
             .mutate_recorded(
@@ -689,6 +703,13 @@ impl<R: Resource> RbacStore<R> {
         role: RoleId,
         ability: R::Ability,
     ) -> laravel::Result<()> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         self.authority
             .revisions()
             .mutate_recorded(
@@ -728,6 +749,13 @@ impl<R: Resource> RbacStore<R> {
         ability: R::Ability,
         effect: PermissionEffect,
     ) -> laravel::Result<()> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         self.authority
             .revisions()
             .mutate_recorded(
@@ -754,6 +782,13 @@ impl<R: Resource> RbacStore<R> {
         principal: EntityIdentity,
         ability: R::Ability,
     ) -> laravel::Result<()> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         self.authority
             .revisions()
             .mutate_recorded(

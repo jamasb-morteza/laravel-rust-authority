@@ -35,6 +35,7 @@ enum Ability {
 #[cfg(feature = "dynamic-policy")]
 impl DynamicResource for Document {
     const CONTRACT_VERSION: u32 = 1;
+    const OBJECT_DISCRIMINATOR: &'static str = "object_kind";
     fn ability_slot(name: &str) -> Option<Ability> {
         (name == "view").then_some(Ability::View)
     }
@@ -181,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _registry = authority.dynamic_schemas();
             let _manifest=_registry.prepare::<Document>(
                 "object custom_documents discriminator object_kind; field closed boolean locked;
-                 ability read_custom view; allow read_custom when closed == false;"
+                 ability read_custom view; permission read_custom relationships grants; require read_custom when closed == false;"
             ).map_err(|e|format!("{e:?}"))?;
         }
         let source = MutationPolicy::new(

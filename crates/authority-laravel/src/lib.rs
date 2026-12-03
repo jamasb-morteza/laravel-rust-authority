@@ -306,7 +306,7 @@ fn lower(connection: &db::AnyConnection, p: &Predicate) -> Condition {
     }
 }
 fn relationship_condition(connection: &db::AnyConnection, check: &RelationshipCheck) -> Condition {
-    let relation_key = check.relation_key;
+    let relation_key = check.relation_key.as_ref();
     let boundary_key = check.boundary_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
@@ -490,7 +490,7 @@ fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck)
     let boundary_key = check.boundary_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
-    let permission_key = check.permission_key;
+    let permission_key = check.permission_key.as_ref();
     let direct = connection
         .table("authority_principal_permissions")
         .filter(col("authority_principal_permissions.boundary_key").eq(boundary_key))

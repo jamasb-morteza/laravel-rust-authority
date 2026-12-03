@@ -39,7 +39,7 @@ impl RelationshipSubject {
 }
 
 pub(crate) fn valid_relation(value: &str) -> bool {
-    if value.is_empty() || value.len() > 63 {
+    if value.is_empty() || value.len() > 63 || value.starts_with("dynamic-") {
         return false;
     }
     let mut bytes = value.bytes();
@@ -443,8 +443,45 @@ pub(crate) async fn change_relationship(
     object: EntityIdentity,
     grant: bool,
 ) -> laravel::Result<()> {
+    if !valid_relation(relation) {
+        return Err(abort_with(422, "Invalid or reserved relationship relation"));
+    }
+    change_relationship_inner(tx, boundary, subject, relation, object, grant).await
+}
+
+#[cfg(feature = "dynamic-policy")]
+pub(crate) async fn change_dynamic_relationship(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    subject: RelationshipSubject,
+    permission_id: i64,
+    object: EntityIdentity,
+    grant: bool,
+) -> laravel::Result<()> {
+    if permission_id <= 0 {
+        return Err(abort_with(422, "Invalid dynamic relationship identity"));
+    }
+    change_relationship_inner(
+        tx,
+        boundary,
+        subject,
+        &format!("dynamic-{permission_id}"),
+        object,
+        grant,
+    )
+    .await
+}
+
+async fn change_relationship_inner(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    subject: RelationshipSubject,
+    relation: &str,
+    object: EntityIdentity,
+    grant: bool,
+) -> laravel::Result<()> {
     let (identity, subject_relation, position) = subject.parts();
-    if !valid_relation(relation) || subject_relation.is_some_and(|r| !valid_relation(r)) {
+    if subject_relation.is_some_and(|r| !valid_relation(r)) {
         return Err(abort_with(422, "Invalid relationship relation"));
     }
     require_identity(tx, boundary, identity, position).await?;

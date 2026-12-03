@@ -275,6 +275,27 @@ impl<R: Resource> VersionedPolicy<R> {
         catalog: PermissionCatalog<R>,
         capacity: usize,
     ) -> laravel::Result<Self> {
+        if catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+        Self::build(authority, version, ability, rules, Some(catalog), capacity)
+    }
+
+    #[cfg(feature = "dynamic-policy")]
+    pub(crate) fn with_dynamic_permissions(
+        authority: Authority,
+        version: i64,
+        ability: R::Ability,
+        rules: Vec<Rule<R>>,
+        catalog: PermissionCatalog<R>,
+        capacity: usize,
+    ) -> laravel::Result<Self> {
+        if catalog.dynamic_version() != Some(version) {
+            return Err(abort_with(422, "Invalid dynamic catalog release"));
+        }
         Self::build(authority, version, ability, rules, Some(catalog), capacity)
     }
 

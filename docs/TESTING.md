@@ -156,3 +156,17 @@ ID isolation, concurrent approvals, SoD history, transition audit, and
 Standalone UUID source with target assignment. All fixtures use disposable
 PostgreSQL. Independent review, nullable/cross-record semantics and large
 contention benchmarks remain open.
+
+
+## Dynamic object permissions
+
+Core: reserved names, fixed discriminator, duplicate and unknown
+permission declarations, mandatory catalog object predicate and external
+fact indeterminacy. PostgreSQL: inherited RBAC and direct Allow/Deny,
+shared backing table object and ability isolation, same-ID polymorphic
+principals, mandatory ABAC and explicit Deny, direct/userset ReBAC,
+membership revocation, direct/userset GBAC and Deny precedence, exact
+grant revocation, missing/wrong-object target, static catalog/graph
+bypass rejection, current release fencing, explicit reset, omitted and
+recreated object non-resurrection, Standalone UUID resources and actor.
+No dynamic delegation, fact migration or performance claim.

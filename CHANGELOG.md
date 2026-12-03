@@ -57,3 +57,7 @@
 - Typed before/after state transition constraints on protected updates,
   proposed patch and actual stored-state checks, changed/unchanged and
   composition with existing target, duty and audit transactions.
+
+- Published object/ability-specific RBAC, ReBAC and GBAC permission paths,
+  fixed backing discriminator, reserved release namespaces and audited
+  fact operations with explicit permission-reset publication.

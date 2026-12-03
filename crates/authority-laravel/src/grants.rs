@@ -121,6 +121,13 @@ impl<R: Resource> GrantStore<R> {
         terms: GrantTerms,
         depth: DelegationDepth,
     ) -> laravel::Result<GrantId> {
+        if self.catalog.dynamic_version().is_some() {
+            return Err(abort_with(
+                422,
+                "Dynamic catalog requires published registry",
+            ));
+        }
+
         let request = RootGrant {
             target,
             ability,
@@ -267,7 +274,7 @@ pub(crate) async fn revoke_grant(
         SELECT g.id FROM authority_resource_grants g
         JOIN authority_permissions p ON p.boundary_key=g.boundary_key AND p.id=g.permission_id
         WHERE g.boundary_key={boundary_key} AND g.id={id} AND g.revoked_at IS NULL
-            AND p.resource_key={resource_key}
+            AND p.resource_key={resource_key} AND p.permission_key NOT LIKE 'dynamic.%'
         UNION
         SELECT g.id FROM authority_resource_grants g JOIN affected a ON g.parent_grant_id=a.id
         WHERE g.boundary_key={boundary_key}

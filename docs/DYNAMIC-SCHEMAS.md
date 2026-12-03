@@ -20,8 +20,9 @@ IDs, a non-null text object discriminator, optional matching tenant column,
 and typed storage slots. Implement DynamicResource to provide stable
 ability names mapping to actual Rust ability variants. CONTRACT_VERSION
 must be positive and changed whenever the host ability mapping or backing
-storage semantics change. The publisher stores the exact deterministic
-contract: ABI label, host contract version, resource alias, table, ID and
+storage semantics change. OBJECT_DISCRIMINATOR fixes the one immutable
+object-kind column for this resource. Every manifest must use it. The publisher stores the exact deterministic
+contract: ABI label, host contract version, resource alias, table, fixed discriminator, ID and
 tenant columns/kinds and sorted declared fields/kinds. A restarted reader
 rejects mismatched contracts. Host must coordinate code/schema changes and
 new authorization releases; a contract does not introspect live DDL or
@@ -30,6 +31,7 @@ prove the meaning of arbitrary Rust code.
 ~~~rust
 impl DynamicResource for CustomObject {
     const CONTRACT_VERSION: u32 = 1;
+    const OBJECT_DISCRIMINATOR: &'static str = "object_kind";
 
     fn ability_slot(name: &str) -> Option<Ability> {
         match name {
@@ -145,6 +147,99 @@ method is a general request-facing schema administration API.
 Audit records release and manifest metadata, not source or storage
 contract contents. Source is retained in the immutable registry.
 
+## Object-specific permission paths
+
+A manifest may explicitly declare one permission catalog entry for each
+logical ability:
+
+~~~text
+object invoices discriminator object_kind;
+field total integer number_slot;
+field closed boolean locked;
+ability read view;
+permission read relationships grants;
+require read when total >= 100;
+deny read when closed == true;
+~~~
+
+permission read enables direct and inherited role permissions.
+Optional relationships enables direct and inherited userset relationships
+to records of this exact object and ability; optional grants enables
+direct and userset resource Allow/Deny grants. The optional keywords are
+in this order. Unknown abilities and duplicate permission declarations
+are rejected even when inactive. No permission declaration retains the
+existing pure ABAC behavior. The catalog does not grant anything by
+itself. Existing Require and explicit Deny, including direct and grant
+Deny, retain precedence. The object discriminator is mandatory both in
+the manifest compiler and the dynamic catalog binding.
+
+Publication provisions each opted-in permission atomically with the
+manifest. Permission keys are qualified by backing resource, boundary,
+release, logical object and logical ability, e.g.
+dynamic.v2.invoices.read. Relationship names are generated from the
+persisted permission ID (dynamic-<id>); these prefixes are reserved from
+ordinary static catalogs and relationship operations. Dynamic relationships
+can receive ordinary direct principals or ordinary organization/userset
+membership; the generated relations are terminal targets, not a way to
+export a dynamic permission into another graph. No extra authorization
+tables or alternate evaluator.
+
+~~~rust
+let invoice = registry.load::<CustomObject>(
+    boundary, "invoices", "read", 128,
+).await?;
+invoice.change_role_permission(role_id, true).await?;
+invoice.change_direct_permission(
+    principal, Some(PermissionEffect::Deny),
+).await?;
+invoice.change_direct_permission(principal, None).await?;
+invoice.change_relationship(
+    invoice_id, RelationshipSubject::principal(principal), true,
+).await?;
+let grant = invoice.issue_grant(
+    invoice_id, RelationshipSubject::principal(principal),
+    GrantTerms::allow(),
+).await?;
+invoice.revoke_grant(grant).await?;
+~~~
+
+Role creation, assignment, inheritance and organization membership
+continue to use the ordinary trusted role/relationship stores. The
+dynamic fact methods are trusted administrative maintenance, not an
+authorization check for the administrator. The host must authorize the
+exact change, verify recipient membership and relationship semantics,
+and prevent escalation before invoking them. Every change checks the
+loaded release under the authoritative revision lock. Record-specific
+issuance also locks the exact existing object row under the native ID,
+tenant and immutable discriminator predicates, and rejects retired
+targets. Revocation of a grant requires its exact permission ID. The
+static grant revocation route cannot revoke dynamic grants. A stale
+loaded policy cannot mutate the next release.
+
+### Release reset contract
+
+Dynamic permissions are release-local. Previous facts remain historical
+and inert; no implicit grant, role-permission, relationship or direct
+permission carry-forward, even for an unchanged manifest. In particular,
+a removed object recreated in a later release cannot recover an old
+permission. Ordinary publish rejects replacing a release containing
+dynamic permission entries. Trusted administrators must explicitly use
+publish_reset_permissions to replace it. That operation deactivates both
+old Allows **and old Denies**. Plan for that policy change before calling
+it: a new manifest's ABAC Allow can authorize even before new role facts
+are assigned. Do not retry a rejected publication automatically using
+the reset method. Explicit atomic fact migration/carry-forward, policy
+impact preview, and historical fact retention/compaction remain pending.
+RevisionStore::publish without manifests is a static-only release and
+disables all dynamic execution.
+
+The backing storage ABI is now manifest2 with the fixed discriminator.
+Pre-release manifest1 rows are not silently reinterpreted; re-prepare
+and publish them under a new version. Host must keep the actual object
+discriminator immutable and native IDs unique across all objects in the
+backing resource and boundary. Direct SQL and incorrectly configured
+trusted host policies remain outside this package's enforcement.
+
 ## Runtime reads and limitations
 
 load reads only the current authoritative release on the writer, compares
@@ -155,11 +250,11 @@ and revision fences after publication. Context evidence and actor lifecycle
 remain enforced. No positive access decisions are cached. Point/count,
 keyset and bounded batch all use the same validated IR.
 
-This slice supports runtime logical ABAC, typed ownership, standalone and
-shared DB tenancy. It does NOT attach a backing-table-wide RBAC, ReBAC or
-GBAC catalog; doing so could share object permissions incorrectly.
-Dynamic object-specific authorization facts, dynamic field read/write
-policies, protected mutations, custom unbounded ability IDs, JSON/EAV,
+This slice supports runtime logical ABAC, typed ownership, release/object/ability-specific
+RBAC, ReBAC and GBAC, standalone and shared DB tenancy. No backing-table-wide
+permission catalog is attached. Dynamic field read/write policies, protected
+mutations, guarded dynamic fact administration, delegated dynamic grants,
+atomic fact migration, custom unbounded ability IDs, JSON/EAV,
 physical schema provisioning, independent schema-version migration and
 impact analysis remain pending. The host chooses how to validate/approve
 schema evolution and actual domain data migration. Parser grammar version

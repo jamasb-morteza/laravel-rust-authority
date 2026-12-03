@@ -218,8 +218,8 @@ pub struct PermissionCheck {
     pub principal_type: &'static str,
     pub principal_key: String,
     pub resource_key: &'static str,
-    pub permission_key: &'static str,
-    pub relation_key: Option<&'static str>,
+    pub permission_key: std::sync::Arc<str>,
+    pub relation_key: Option<std::sync::Arc<str>>,
     pub grants: bool,
     pub delegation: bool,
     pub resource_table: &'static str,
@@ -235,7 +235,7 @@ pub struct RelationshipCheck {
     pub principal_type: &'static str,
     pub principal_key: String,
     pub resource_key: &'static str,
-    pub relation_key: &'static str,
+    pub relation_key: std::sync::Arc<str>,
     pub resource_table: &'static str,
     pub resource_id_field: &'static str,
     pub resource_id_kind: Kind,
@@ -247,7 +247,7 @@ impl RelationshipCheck {
             principal_type: principal.entity_type(),
             principal_key: principal.id().key(),
             resource_key: R::AUTHORITY_KEY,
-            relation_key,
+            relation_key: relation_key.into(),
             resource_table: R::TABLE,
             resource_id_field: R::ID_FIELD,
             resource_id_kind: R::Id::KIND,
@@ -261,7 +261,7 @@ impl PermissionCheck {
             principal_type: self.principal_type,
             principal_key: self.principal_key.clone(),
             resource_key: self.resource_key,
-            relation_key: self.relation_key?,
+            relation_key: self.relation_key.clone()?,
             resource_table: self.resource_table,
             resource_id_field: self.resource_id_field,
             resource_id_kind: self.resource_id_kind,
@@ -578,7 +578,11 @@ fn validate_expr<R: Resource>(
     };
     match e {
         Expr::Constant(_) | Expr::AuthenticatedWith(_) => Ok(()),
-        Expr::Related(relation) if permissions::valid_relation_key(relation) => Ok(()),
+        Expr::Related(relation)
+            if permissions::valid_relation_key(relation) && !relation.starts_with("dynamic-") =>
+        {
+            Ok(())
+        }
         Expr::Related(_) => Err(Error::InvalidExpression),
         Expr::RelatedTo {
             id_field,
@@ -589,6 +593,7 @@ fn validate_expr<R: Resource>(
         } => {
             if !identifier(entity_type)
                 || !permissions::valid_relation_key(relation)
+                || relation.starts_with("dynamic-")
                 || !matches!(id_kind, Kind::Integer | Kind::Uuid)
                 || field(id_field)? != *id_kind
                 || entity_type_field
@@ -793,6 +798,19 @@ impl<R: Resource> ValidatedPolicy<R> {
     ) -> Result<Plan<R>, Error> {
         self.validate_delegation(ability, catalog)?;
         let mut plan = self.bind_authorization(ctx, ability)?;
+        if let Some((field, object)) = catalog.object_scope() {
+            if catalog.key_for(ability).is_none() {
+                return Err(Error::InvalidExpression);
+            }
+            plan.required.insert(field, Kind::Text);
+            plan.constraints = normalize_group(
+                vec![
+                    plan.constraints,
+                    Predicate::Compare(field, Compare::Eq, BoundOperand::TextLiteral(object)),
+                ],
+                true,
+            );
+        }
         if let Some(permission_key) = catalog.key_for(ability) {
             plan.requires_permission_state = true;
             let scope = |effect| PermissionCheck {
@@ -800,8 +818,8 @@ impl<R: Resource> ValidatedPolicy<R> {
                 principal_type: ctx.principal().entity_type(),
                 principal_key: ctx.principal().id().key(),
                 resource_key: R::AUTHORITY_KEY,
-                permission_key,
-                relation_key: catalog.relation_for(ability),
+                permission_key: permission_key.into(),
+                relation_key: catalog.relation_for(ability).map(Into::into),
                 grants: catalog.grants_for(ability),
                 delegation: catalog.delegation_for(ability),
                 resource_table: R::TABLE,
