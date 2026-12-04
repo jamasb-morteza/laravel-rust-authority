@@ -6990,8 +6990,10 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
 #[cfg(feature = "distributed-cache")]
 async fn distributed_manifest_equivalence() -> laravel::Result<()> {
     use authority_laravel::ManifestCacheConfig;
+    use authority_laravel::{AuthorityMetrics, MetricEvent, MetricOperation};
     use sha2::{Digest, Sha256};
-    let authority = bigint_authority();
+    let metrics = AuthorityMetrics::default();
+    let authority = bigint_authority().with_metrics(metrics.clone());
     let b = boundary(76_i64);
     initialize(b, 1).await?;
     let ctx = verified_context(b, principal(b, 7_i64)).await?;
@@ -7041,6 +7043,8 @@ async fn distributed_manifest_equivalence() -> laravel::Result<()> {
         vec![1001]
     );
     assert_eq!(cache.get::<String>(&key).await?.as_deref(), Some(source));
+    assert_eq!(metrics.snapshot().event(MetricEvent::ManifestMiss), 1);
+    assert_eq!(metrics.snapshot().event(MetricEvent::ManifestWriterLoad), 1);
     // Another registry/worker sees the same shared immutable entry.
     let other = authority
         .dynamic_schemas()
@@ -7060,6 +7064,14 @@ async fn distributed_manifest_equivalence() -> laravel::Result<()> {
             .await?,
         1
     );
+    assert_eq!(metrics.snapshot().event(MetricEvent::ManifestHit), 1);
+    assert_eq!(
+        metrics
+            .snapshot()
+            .operation(MetricOperation::ManifestWriterSql)
+            .succeeded,
+        3
+    );
     // A valid but maliciously broadened source cannot substitute for PG.
     let altered = source.replace("total == 100", "true");
     cache
@@ -7075,6 +7087,7 @@ async fn distributed_manifest_equivalence() -> laravel::Result<()> {
         vec![1001]
     );
     assert_eq!(cache.get::<String>(&key).await?.as_deref(), Some(source));
+    assert!(metrics.snapshot().event(MetricEvent::ManifestInvalid) >= 1);
     // An incompatible serialized value is also a cache miss, not a bypass.
     cache
         .put(&key, 42, std::time::Duration::from_secs(60))
@@ -7087,6 +7100,7 @@ async fn distributed_manifest_equivalence() -> laravel::Result<()> {
     // of access checks. Contention falls back to the authoritative source.
     assert_eq!(load().await?.query(&ctx).await?.count().await?, 1);
     assert!(lock.release().await?);
+    assert_eq!(metrics.snapshot().event(MetricEvent::ManifestLockBusy), 1);
     let unavailable = authority
         .dynamic_schemas()
         .with_manifest_cache(ManifestCacheConfig::new(
@@ -7105,6 +7119,10 @@ async fn distributed_manifest_equivalence() -> laravel::Result<()> {
             .await?,
         1
     );
+    let snapshot = metrics.snapshot();
+    assert!(snapshot.event(MetricEvent::ManifestReadError) >= 1);
+    assert!(snapshot.event(MetricEvent::ManifestLockError) >= 1);
+    assert!(snapshot.event(MetricEvent::ManifestWriterLoad) >= 4);
     let old = load().await?;
     let scope = old.query(&ctx).await?;
     let next = source.replace("total == 100", "false");
@@ -8421,3 +8439,6 @@ mod rls;
 
 #[path = "workers/mod.rs"]
 mod workers;
+
+#[path = "metrics/mod.rs"]
+mod metrics;

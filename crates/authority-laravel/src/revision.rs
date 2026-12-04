@@ -1,7 +1,8 @@
 //! Authoritative revision fencing and bounded immutable-plan caching.
 use crate::{
-    Authority, AuthorizedQuery,
+    Authority, AuthorizedQuery, MetricEvent, MetricOperation,
     audit::{AuditMeta, begin_event},
+    metrics::{measure, measure_sync, record},
     query_on,
 };
 use authority_core::{
@@ -115,48 +116,55 @@ impl RevisionStore {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
-        meta.actor = meta.actor.or(self.authority.audit_actor);
-        let connection = self.authority.connection(boundary)?;
-        let key = boundary.key();
-        Box::pin(connection.transaction(async move |tx| {
-            if tx.level() != 1 {
-                return Err(abort_with(
-                    409,
-                    "Audit mutation requires a root transaction",
-                ));
-            }
-            let state = db::query!(
-                tx,
-                "UPDATE authority_boundaries SET revision=revision+1
+        measure(
+            self.authority.metrics(),
+            MetricOperation::RevisionMutation,
+            Box::pin(async {
+                meta.actor = meta.actor.or(self.authority.audit_actor);
+                let connection = self.authority.connection(boundary)?;
+                let key = boundary.key();
+                Box::pin(connection.transaction(async move |tx| {
+                    if tx.level() != 1 {
+                        return Err(abort_with(
+                            409,
+                            "Audit mutation requires a root transaction",
+                        ));
+                    }
+                    let state = db::query!(
+                        tx,
+                        "UPDATE authority_boundaries SET revision=revision+1
                 WHERE boundary_key={key} RETURNING policy_version,revision"
-            )
-            .update_returning_as::<State>()
-            .await?
-            .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
-            begin_event(
-                tx,
-                boundary,
-                state.revision,
-                state.policy_version,
-                meta,
-                self.authority.audit_correlation,
-            )
-            .await?;
-            let result = Box::pin(change(tx)).await?;
-            let revision = state.revision;
-            let updated = db::query!(
-                tx,
-                "UPDATE authority_audit_events e SET policy_version=b.policy_version
+                    )
+                    .update_returning_as::<State>()
+                    .await?
+                    .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
+                    begin_event(
+                        tx,
+                        boundary,
+                        state.revision,
+                        state.policy_version,
+                        meta,
+                        self.authority.audit_correlation,
+                    )
+                    .await?;
+                    let result = Box::pin(change(tx)).await?;
+                    let revision = state.revision;
+                    let updated = db::query!(
+                        tx,
+                        "UPDATE authority_audit_events e SET policy_version=b.policy_version
                 FROM authority_boundaries b WHERE e.boundary_key={key} AND e.revision={revision}
                 AND b.boundary_key=e.boundary_key AND b.revision=e.revision"
-            )
-            .update()
-            .await?;
-            if updated != 1 {
-                return Err(abort_with(503, "Audit revision mismatch"));
-            }
-            Ok(result)
-        }))
+                    )
+                    .update()
+                    .await?;
+                    if updated != 1 {
+                        return Err(abort_with(503, "Audit revision mismatch"));
+                    }
+                    Ok(result)
+                }))
+                .await
+            }),
+        )
         .await
     }
 
@@ -464,49 +472,73 @@ impl<R: Resource> VersionedPolicy<R> {
         &self,
         context: &AuthorizationContext,
     ) -> laravel::Result<AuthorizedQuery<R>> {
-        self.authority.validate_context(context)?;
-        // Ordinary authorization reads must never inherit an ambient
-        // repeatable-read snapshot from the host. Protected writes use
-        // their own explicit transaction executor instead.
-        let connection = self
-            .authority
-            .connection(context.boundary())?
-            .outside_transaction();
-        let state = connection
-            .table(TABLE)
-            .filter(col("boundary_key").eq(context.boundary().key()))
-            .use_write_connection()
-            .select(["policy_version", "revision"])
-            .first::<State>()
-            .await?
-            .filter(|s| s.policy_version == self.version && s.revision >= 0)
-            .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
-        let key = Key {
-            context: *context,
-            revision: state.revision,
-        };
-        let plan = if let Ok(mut cache) = self.cache.lock() {
-            if let Some((_, plan)) = cache.iter().find(|(k, _)| *k == key) {
-                Arc::clone(plan)
-            } else {
-                // Local single-flight for bounded pure CPU binding. No
-                // await, I/O or database operation while holding the lock.
-                let plan = Arc::new(self.bind(context)?);
-                if cache.len() >= self.capacity {
-                    cache.pop_front();
-                }
-                cache.push_back((key, Arc::clone(&plan)));
-                plan
-            }
-        } else {
-            // Poisoned local cache is never a reason to bypass policy.
-            Arc::new(self.bind(context)?)
-        };
-        let mut query = query_on(&connection, &plan);
-        query.builder = query
-            .builder
-            .filter(self.fence(&connection, context, key.revision));
-        Ok(query)
+        measure(
+            self.authority.metrics(),
+            MetricOperation::QueryBuild,
+            Box::pin(async {
+                self.authority.validate_context(context)?;
+                // Ordinary authorization reads must never inherit an ambient
+                // repeatable-read snapshot from the host. Protected writes use
+                // their own explicit transaction executor instead.
+                let connection = self
+                    .authority
+                    .connection(context.boundary())?
+                    .outside_transaction();
+                let state = measure(
+                    self.authority.metrics(),
+                    MetricOperation::RevisionRead,
+                    connection
+                        .table(TABLE)
+                        .filter(col("boundary_key").eq(context.boundary().key()))
+                        .use_write_connection()
+                        .select(["policy_version", "revision"])
+                        .first::<State>(),
+                )
+                .await?
+                .filter(|s| s.policy_version == self.version && s.revision >= 0)
+                .ok_or_else(|| abort_with(503, "Authorization state unavailable"))?;
+                let key = Key {
+                    context: *context,
+                    revision: state.revision,
+                };
+                let plan = if let Ok(mut cache) = self.cache.lock() {
+                    if let Some((_, plan)) = cache.iter().find(|(k, _)| *k == key) {
+                        record(self.authority.metrics(), MetricEvent::PlanHit, 1);
+                        Arc::clone(plan)
+                    } else {
+                        record(self.authority.metrics(), MetricEvent::PlanMiss, 1);
+                        // Local single-flight for bounded pure CPU binding. No
+                        // await, I/O or database operation while holding the lock.
+                        let plan = Arc::new(measure_sync(
+                            self.authority.metrics(),
+                            MetricOperation::PlanBind,
+                            || self.bind(context),
+                        )?);
+                        if cache.len() >= self.capacity {
+                            cache.pop_front();
+                            record(self.authority.metrics(), MetricEvent::PlanEvicted, 1);
+                        }
+                        cache.push_back((key, Arc::clone(&plan)));
+                        plan
+                    }
+                } else {
+                    // Poisoned local cache is never a reason to bypass policy.
+                    record(self.authority.metrics(), MetricEvent::PlanCacheBypass, 1);
+                    Arc::new(measure_sync(
+                        self.authority.metrics(),
+                        MetricOperation::PlanBind,
+                        || self.bind(context),
+                    )?)
+                };
+                let mut query = query_on(&connection, &plan, self.authority.metrics().cloned());
+                query.builder =
+                    query
+                        .builder
+                        .filter(self.fence(&connection, context, key.revision));
+                Ok(query)
+            }),
+        )
+        .await
     }
 }
 

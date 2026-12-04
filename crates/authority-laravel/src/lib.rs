@@ -27,6 +27,7 @@ mod inspector;
 mod lifecycle;
 #[cfg(feature = "distributed-cache")]
 mod manifest_cache;
+mod metrics;
 mod mutation;
 mod rbac;
 mod relationships;
@@ -62,6 +63,9 @@ pub use inspector::{
 pub use lifecycle::IdentityLifecycle;
 #[cfg(feature = "distributed-cache")]
 pub use manifest_cache::ManifestCacheConfig;
+pub use metrics::{
+    AuthorityMetrics, MetricEvent, MetricOperation, MetricsSnapshot, OperationMetrics,
+};
 pub use mutation::{
     AuthorizedMutationPolicy, AuthorizedUpdate, MutationPatch, MutationPolicy,
     TargetAssignmentPolicy,
@@ -81,6 +85,7 @@ pub struct Authority {
     connection: std::sync::Arc<str>,
     audit_correlation: Option<authority_core::Uuid>,
     audit_actor: Option<authority_core::EntityIdentity>,
+    metrics: Option<AuthorityMetrics>,
 }
 pub struct AuthorityServiceProvider {
     authority: Authority,
@@ -136,7 +141,18 @@ impl Authority {
             connection: connection.into(),
             audit_correlation: None,
             audit_actor: None,
+            metrics: None,
         })
+    }
+
+    /// Opt in to fixed-cardinality telemetry. Authority clones share this collector.
+    pub fn with_metrics(mut self, metrics: AuthorityMetrics) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    pub fn metrics(&self) -> Option<&AuthorityMetrics> {
+        self.metrics.as_ref()
     }
 
     /// Resolve the host-registered native Laravel service in an application
@@ -321,20 +337,23 @@ impl Authority {
     /// Low-level static plan read. VersionedPolicy is required for mutable
     /// authorization state and revision fencing.
     pub fn query<R: Resource>(&self, plan: &Plan<R>) -> laravel::Result<AuthorizedQuery<R>> {
-        if plan.requires_permission_state() {
-            return Err(laravel::abort_with(
-                422,
-                "Database-backed plans require VersionedPolicy",
-            ));
-        }
-        self.validate_context(&plan.context())?;
-        self.validate_resource::<R>()?;
-        Ok(query_on(
-            &self
-                .connection(plan.context().boundary())?
-                .outside_transaction(),
-            plan,
-        ))
+        metrics::measure_sync(self.metrics(), MetricOperation::QueryBuild, || {
+            if plan.requires_permission_state() {
+                return Err(laravel::abort_with(
+                    422,
+                    "Database-backed plans require VersionedPolicy",
+                ));
+            }
+            self.validate_context(&plan.context())?;
+            self.validate_resource::<R>()?;
+            Ok(query_on(
+                &self
+                    .connection(plan.context().boundary())?
+                    .outside_transaction(),
+                plan,
+                self.metrics.clone(),
+            ))
+        })
     }
 }
 fn value_expr(v: Value) -> db::Expr {
@@ -732,6 +751,7 @@ pub struct AuthorizedQuery<R: Resource> {
     context: authority_core::AuthorizationContext,
     connection: db::AnyConnection,
     _resource: PhantomData<R>,
+    metrics: Option<AuthorityMetrics>,
 }
 impl<R: Resource> AuthorizedQuery<R> {
     /// AND a validated static plan onto the existing authorization scope.
@@ -748,15 +768,36 @@ impl<R: Resource> AuthorizedQuery<R> {
 
     /// Authoritative single-resource existence and authorization check.
     pub async fn contains(&self, id: ResourceId<R>) -> laravel::Result<bool> {
-        self.builder
-            .clone()
-            .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-            .exists()
-            .await
+        let result = metrics::measure(
+            self.metrics.as_ref(),
+            MetricOperation::PointSql,
+            self.builder
+                .clone()
+                .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+                .exists(),
+        )
+        .await;
+        if let Ok(allowed) = &result {
+            metrics::record(
+                self.metrics.as_ref(),
+                if *allowed {
+                    MetricEvent::PointAllowed
+                } else {
+                    MetricEvent::PointNotAllowed
+                },
+                1,
+            );
+        }
+        result
     }
     /// Count only authorized rows.
     pub async fn count(&self) -> laravel::Result<u64> {
-        self.builder.count().await
+        metrics::measure(
+            self.metrics.as_ref(),
+            MetricOperation::CountSql,
+            self.builder.count(),
+        )
+        .await
     }
     /// One authoritative statement for a bounded set of requested IDs.
     /// Missing and unauthorized IDs are indistinguishable; input order and
@@ -778,17 +819,27 @@ impl<R: Resource> AuthorizedQuery<R> {
             ids.iter()
                 .map(|id| col(R::ID_FIELD).eq(value_expr(id.value().as_value()))),
         );
-        let allowed: Vec<R::Id> = self
-            .builder
-            .clone()
-            .filter(condition)
-            .pluck(R::ID_FIELD)
-            .await?;
+        let allowed: Vec<R::Id> = metrics::measure(
+            self.metrics.as_ref(),
+            MetricOperation::BatchSql,
+            self.builder.clone().filter(condition).pluck(R::ID_FIELD),
+        )
+        .await?;
         let allowed: std::collections::HashSet<_> = allowed.into_iter().collect();
-        Ok(ids
+        let results: Vec<_> = ids
             .iter()
             .map(|id| (id.value(), allowed.contains(&id.value())))
-            .collect())
+            .collect();
+        if self.metrics.is_some() {
+            let yes = results.iter().filter(|(_, allowed)| *allowed).count() as u64;
+            metrics::record(self.metrics.as_ref(), MetricEvent::BatchAllowed, yes);
+            metrics::record(
+                self.metrics.as_ref(),
+                MetricEvent::BatchNotAllowed,
+                results.len() as u64 - yes,
+            );
+        }
+        Ok(results)
     }
 
     /// Stable, bounded keyset pagination of authorized resource IDs.
@@ -802,16 +853,24 @@ impl<R: Resource> AuthorizedQuery<R> {
         R::Id: db::Decode,
     {
         let condition = after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value())));
-        self.builder
-            .clone()
-            .filter(condition)
-            .order_by(R::ID_FIELD)
-            .limit(limit.min(1000))
-            .pluck(R::ID_FIELD)
-            .await
+        metrics::measure(
+            self.metrics.as_ref(),
+            MetricOperation::PageSql,
+            self.builder
+                .clone()
+                .filter(condition)
+                .order_by(R::ID_FIELD)
+                .limit(limit.min(1000))
+                .pluck(R::ID_FIELD),
+        )
+        .await
     }
 }
-fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> AuthorizedQuery<R> {
+fn query_on<R: Resource>(
+    connection: &db::AnyConnection,
+    plan: &Plan<R>,
+    metrics: Option<AuthorityMetrics>,
+) -> AuthorizedQuery<R> {
     let scope = ReadScope::new(plan);
     AuthorizedQuery {
         context: plan.context(),
@@ -826,5 +885,6 @@ fn query_on<R: Resource>(connection: &db::AnyConnection, plan: &Plan<R>) -> Auth
             ))
             .use_write_connection(),
         _resource: PhantomData,
+        metrics,
     }
 }

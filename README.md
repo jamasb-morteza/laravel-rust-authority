@@ -290,6 +290,14 @@ RevisionConsumer provides durable, leased, at-least-once delivery of
 committed revision envelopes. See
 [DISTRIBUTED-CONSISTENCY.md](docs/DISTRIBUTED-CONSISTENCY.md).
 
+## Authorization and cache observability
+
+Opt-in AuthorityMetrics provides fixed-cardinality counters and wall-time
+measurements for authorization scopes, native SQL, plan and shared manifest
+caches, inspector and revision mutations. Host-owned export; no identifiers,
+raw SQL or authorization decisions cached in telemetry. See
+[OBSERVABILITY.md](docs/OBSERVABILITY.md).
+
 ## Distributed stress and benchmarks
 
 Run `scripts/bench-distributed.py` on Linux with PostgreSQL and a

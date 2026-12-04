@@ -20,4 +20,5 @@ jobs:
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
       - run: scripts/test-distributed.sh
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact workers::native_revision_worker
+      - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact metrics::authorization_observability
       - run: scripts/test-references.sh

@@ -33,9 +33,9 @@ release; never reset a host database automatically.
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections, bounded field-aware search/sort/count/integer aggregates and sorted redacted pages | Grouped aggregates, global/full-text search, sorted keyset, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
-| G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, broader cache/authorization metrics, multi-host failover and larger optimized-build benchmarks |
+| G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, production metrics export/aggregation, multi-host failover and larger optimized-build benchmarks |
 | H | Facade, typed DSL, dynamic manifest parser/diagnostics, typed model/resource extensions, optional derives, native opt-in read-only console commands, bounded test assertions and independent consumer | Broader derive declarations, host-specific CLI inspection/compilation/cache/graph workflows, reusable fixture/property helpers |
-| I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints; opt-in native queue/scheduler and aggregate worker metrics | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, broader authorization/cache/SQL metrics, optional UI |
+| I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints; opt-in native queue/scheduler, aggregate worker metrics and authorization/cache/SQL observability | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, production metrics export/aggregation, optional UI |
 | J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
 | K | Independent locked executable facade consumer with five real backend scenarios: standalone, SaaS/RLS, file metadata, dynamic CRM, distributed | Full deployed HTTP/UI apps, production auth adapters and actual host integrations |
 | L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
@@ -600,9 +600,27 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   database queue payload, listener failure/retry, busy/idle outcomes,
   transaction rejection and metrics; unit tests for interruption and
   unknown worker configuration. See REVISION-WORKERS.md and ADR 0029.
-- Remaining I09: broader cache/authorization/SQL timings and telemetry,
-  production exporter and cross-process aggregation; custom dead-letter
-  or configurable retry, retention, guarded/audited operator workflows
-  and optional UI remain separate. No independent review yet.
-- Next: guarded operator workflows, broader I09 telemetry, then AUTH-L
-  security, property/fuzz and release gates.
+- Broader AUTH-I09 package telemetry is implemented in the next slice.
+  Custom dead-letter or configurable retry, retention, guarded/audited
+  operator workflows and optional UI remain separate.
+
+## Authorization and cache observability (2026-12-04)
+
+- AUTH-I09: host-owned opt-in AuthorityMetrics shared across Authority
+  clones and container-resolved policies. Fixed 14 operation buckets and
+  18 event counters, cumulative elapsed time, success/failure/interruption
+  and in-flight counts. No arbitrary labels, raw SQL, errors or identifiers.
+- Local immutable-plan cache hit/miss/eviction/bypass and shared manifest
+  hit/miss, digest rejection, read/store/write/lock/release failures and
+  writer load counters. Writer digest/revision checks remain authoritative.
+- Native SQL wall time for point/count/batch/page, fields/search/aggregate,
+  inspector, writer revision and dynamic manifest reads, plus dynamic
+  policy load, plan bind and recorded revision mutation timings. Boolean
+  point/batch outcomes separate from SQL failures; no final decision cache.
+- Dedicated PostgreSQL fixture and distributed cache regressions wired
+  into CI; see OBSERVABILITY.md and ADR 0030. Production exporter,
+  cross-process aggregation/retention, latency distributions and
+  telemetry performance characterization remain host/release concerns.
+  No independent security review or universal SQL instrumentation claimed.
+- Next: guarded/audited operator workflows (AUTH-I01/I03/I05/I06),
+  then AUTH-L security, property/fuzz and release gates.

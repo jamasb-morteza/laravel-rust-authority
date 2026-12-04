@@ -210,7 +210,7 @@ unavailable Redis and policy publication while old scopes exist.
 
 Native queue/scheduler integration and aggregate worker metrics are
 available (REVISION-WORKERS.md). Remaining: configurable backoff/custom
-dead-letter, broader cache/authorization metrics, explicit retention/compaction
+dead-letter, production telemetry export/aggregation (see OBSERVABILITY.md), explicit retention/compaction
 policy, cross-machine/failover and multi-process load/stampede benchmarks,
 distributed compiled artifacts and independent security review.
 

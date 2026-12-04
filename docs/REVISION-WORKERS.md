@@ -91,8 +91,8 @@ tools, not public metrics labels.
 No Prometheus dependency, public dashboard, cross-process metrics exporter,
 custom dead-letter service or configurable retry policy is included. Native
 queue infrastructure owns failed jobs; the durable outbox remains the
-source for recovery. Broader authorization/cache/SQL timing telemetry,
-operator access control and independent security review remain open.
+source for recovery. For opt-in authorization/cache/SQL timing telemetry see OBSERVABILITY.md.
+Operator access control and independent security review remain open.
 
 ## Validation
 

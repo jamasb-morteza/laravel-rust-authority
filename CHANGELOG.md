@@ -2,6 +2,10 @@
 
 ## Unreleased — 0.1.0
 
+- Opt-in aggregate authorization, native SQL, plan-cache, shared manifest
+  cache and revision transaction metrics, with bounded fixed categories,
+  cancellation observations and host-owned snapshot export.
+
 - Opt-in native revision queue job and scheduler registration, bounded
   delivery batches, fixed retry/timeout defaults, aggregate worker metrics
   and exact-boundary writer-backed consumer backlog/lease status.

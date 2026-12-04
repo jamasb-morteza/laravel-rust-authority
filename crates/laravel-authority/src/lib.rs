@@ -18,7 +18,8 @@ pub use authority_laravel::{
 };
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{
-    DispatchRevisions, RevisionConsumerStatus, RevisionWorkerMetrics, RevisionWorkers,
+    AuthorityMetrics, DispatchRevisions, MetricEvent, MetricOperation, MetricsSnapshot,
+    OperationMetrics, RevisionConsumerStatus, RevisionWorkerMetrics, RevisionWorkers,
 };
 pub use authority_relational::ReadScope;
 

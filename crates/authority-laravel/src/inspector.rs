@@ -1,6 +1,9 @@
 //! Trusted, read-only diagnostics against the authoritative native writer.
 //! Reports are not capabilities and must never be exposed as public denials.
-use crate::{PermissionPath, VersionedPolicy, lifecycle, lower, permission_path, value_expr};
+use crate::{
+    MetricOperation, PermissionPath, VersionedPolicy, lifecycle, lower, metrics::measure,
+    permission_path, value_expr,
+};
 use authority_core::{
     AuthorizationContext, Decision, Explanation, Identifier, PermissionEffect, Plan, Reason,
     Resource, ResourceId, Rule,
@@ -217,7 +220,13 @@ where
         statement = statement.bind(binding.clone());
     }
     let mut found = HashMap::new();
-    for row in statement.select().await? {
+    for row in measure(
+        policy.authority().metrics(),
+        MetricOperation::InspectorSql,
+        statement.select(),
+    )
+    .await?
+    {
         let id = row.try_get::<R::Id>(0usize)?;
         let revision = row.try_get::<i64>(1usize)?;
         let current = decode(&row, 2, policy.version(), revision)?;

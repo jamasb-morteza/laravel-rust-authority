@@ -2,12 +2,13 @@
 //! one compiler, one audited revision transaction.
 use crate::{
     Authority, AuthorizedQuery, DelegationDepth, FactAdminAction, FactChangeResult, FieldRule,
-    GrantId, GrantTerms, MutationPatch, MutationPolicy, ProjectedRow, RelationshipSubject, RoleId,
-    VersionedPolicy,
+    GrantId, GrantTerms, MetricOperation, MutationPatch, MutationPolicy, ProjectedRow,
+    RelationshipSubject, RoleId, VersionedPolicy,
     audit::AuditMeta,
     fields::project,
     grants::{RootGrant, issue_root},
     lower,
+    metrics::measure,
     mutation::execute_select,
     rbac::{change_direct_permission, change_role_permission},
     relationships::change_dynamic_relationship,
@@ -142,12 +143,12 @@ impl DynamicSchemaRegistry {
             }
             // The immutable authoritative manifest digest is read from the
             // writer, never from Redis. No stale cache-only access path.
-            let header=db::query!(connection,"SELECT m.policy_version,m.storage_contract,
+            let header=measure(self.authority.metrics(),MetricOperation::ManifestWriterSql,db::query!(connection,"SELECT m.policy_version,m.storage_contract,
                 encode(sha256(convert_to(m.source,'UTF8')),'hex') AS digest
                 FROM authority_dynamic_schemas m JOIN authority_boundaries b
                 ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
                 WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type} AND m.object_key={object}")
-                .use_write_connection().select_one_as::<Header>().await?
+                .use_write_connection().select_one_as::<Header>()).await?
                 .ok_or_else(||abort_with(404,"Published dynamic schema unavailable"))?;
             if header.storage_contract != storage_contract::<R>() {
                 return Err(abort_with(503, "Dynamic backing contract changed"));
@@ -160,12 +161,12 @@ impl DynamicSchemaRegistry {
                 version,
                 &header.digest,
             );
-            let source=cache.read_through(&key,&header.digest,async || {
-                let source=db::query!(connection,"SELECT m.source FROM authority_dynamic_schemas m
+            let source=cache.read_through(&key,&header.digest,self.authority.metrics(),async || {
+                let source=measure(self.authority.metrics(),MetricOperation::ManifestWriterSql,db::query!(connection,"SELECT m.source FROM authority_dynamic_schemas m
                     JOIN authority_boundaries b ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
                     WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type}
                     AND m.object_key={object} AND m.policy_version={version}")
-                    .use_write_connection().scalar::<String>().await?
+                    .use_write_connection().scalar::<String>()).await?
                     .ok_or_else(||abort_with(503,"Published dynamic schema changed"))?;
                 if !crate::manifest_cache::matches_digest(&source,&header.digest) {
                     return Err(abort_with(503,"Published manifest digest changed"));
@@ -178,10 +179,10 @@ impl DynamicSchemaRegistry {
                 storage_contract: header.storage_contract,
             });
         }
-        db::query!(connection,"SELECT m.policy_version,m.source,m.storage_contract FROM authority_dynamic_schemas m
+        measure(self.authority.metrics(),MetricOperation::ManifestWriterSql,db::query!(connection,"SELECT m.policy_version,m.source,m.storage_contract FROM authority_dynamic_schemas m
             JOIN authority_boundaries b ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
             WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type} AND m.object_key={object}")
-            .use_write_connection().select_one_as::<StoredManifest>().await?
+            .use_write_connection().select_one_as::<StoredManifest>()).await?
             .ok_or_else(||abort_with(404,"Published dynamic schema unavailable"))
     }
 
@@ -444,119 +445,130 @@ impl DynamicSchemaRegistry {
         ability: &str,
         capacity: usize,
     ) -> laravel::Result<DynamicPolicy<R>> {
-        self.authority.validate_resource::<R>()?;
-        validate_object(object)?;
-        let connection = self.authority.connection(boundary)?.outside_transaction();
-        let boundary_key = boundary.key();
-        let resource_type = R::AUTHORITY_KEY;
-        let row = self
-            .load_manifest::<R>(&connection, boundary, object)
-            .await?;
-        if row.storage_contract != storage_contract::<R>() {
-            return Err(abort_with(503, "Dynamic backing contract changed"));
-        }
-        let manifest = DynamicManifest::parse(&row.source)
-            .map_err(|_| abort_with(503, "Stored manifest invalid"))?;
-        if manifest.object_key() != object {
-            return Err(abort_with(503, "Stored object mismatch"));
-        }
-        let logical_ability = ability;
-        let (ability, rules) = manifest
-            .compile::<R>(
-                row.policy_version,
-                self.authority.registry(),
-                logical_ability,
-            )
-            .map_err(|_| abort_with(422, "Invalid published schema or ability mapping"))?;
-        let discriminator = R::FIELDS
-            .iter()
-            .find(|f| f.name == manifest.discriminator())
-            .ok_or_else(|| abort_with(503, "Invalid stored discriminator"))?
-            .name;
-        let spec = manifest
-            .permissions()
-            .iter()
-            .find(|p| p.ability == logical_ability);
-        let (inner, permission) = if let Some(spec) = spec {
-            let permission_key =
-                dynamic_permission_key(row.policy_version, object, logical_ability)
-                    .map_err(|_| abort_with(503, "Invalid logical permission key"))?;
-            let id = db::query!(
-                connection,
-                "SELECT id FROM authority_permissions
+        measure(
+            self.authority.metrics(),
+            MetricOperation::ManifestLoad,
+            Box::pin(async {
+                self.authority.validate_resource::<R>()?;
+                validate_object(object)?;
+                let connection = self.authority.connection(boundary)?.outside_transaction();
+                let boundary_key = boundary.key();
+                let resource_type = R::AUTHORITY_KEY;
+                let row = self
+                    .load_manifest::<R>(&connection, boundary, object)
+                    .await?;
+                if row.storage_contract != storage_contract::<R>() {
+                    return Err(abort_with(503, "Dynamic backing contract changed"));
+                }
+                let manifest = DynamicManifest::parse(&row.source)
+                    .map_err(|_| abort_with(503, "Stored manifest invalid"))?;
+                if manifest.object_key() != object {
+                    return Err(abort_with(503, "Stored object mismatch"));
+                }
+                let logical_ability = ability;
+                let (ability, rules) = manifest
+                    .compile::<R>(
+                        row.policy_version,
+                        self.authority.registry(),
+                        logical_ability,
+                    )
+                    .map_err(|_| abort_with(422, "Invalid published schema or ability mapping"))?;
+                let discriminator = R::FIELDS
+                    .iter()
+                    .find(|f| f.name == manifest.discriminator())
+                    .ok_or_else(|| abort_with(503, "Invalid stored discriminator"))?
+                    .name;
+                let spec = manifest
+                    .permissions()
+                    .iter()
+                    .find(|p| p.ability == logical_ability);
+                let (inner, permission) = if let Some(spec) = spec {
+                    let permission_key =
+                        dynamic_permission_key(row.policy_version, object, logical_ability)
+                            .map_err(|_| abort_with(503, "Invalid logical permission key"))?;
+                    let id = measure(
+                        self.authority.metrics(),
+                        MetricOperation::ManifestWriterSql,
+                        db::query!(
+                            connection,
+                            "SELECT id FROM authority_permissions
                 WHERE boundary_key={boundary_key} AND resource_key={resource_type}
                   AND permission_key={permission_key}"
-            )
-            .use_write_connection()
-            .scalar::<i64>()
-            .await?
-            .ok_or_else(|| abort_with(503, "Dynamic permission catalog unavailable"))?;
-            let catalog = PermissionCatalog::<R>::for_dynamic_object(
-                ability,
-                row.policy_version,
-                object,
-                logical_ability,
-                spec.relationships.then_some(id),
-                spec.grants,
-            )
-            .map_err(|_| abort_with(503, "Invalid dynamic permission catalog"))?;
-            let policy = VersionedPolicy::with_dynamic_permissions(
-                self.authority.clone(),
-                row.policy_version,
-                ability,
-                rules,
-                catalog,
-                capacity,
-            )?;
-            (
-                policy,
-                Some(DynamicPermission {
-                    id,
-                    relationships: spec.relationships,
-                    grants: spec.grants,
-                }),
-            )
-        } else {
-            (
-                VersionedPolicy::new(
-                    self.authority.clone(),
-                    row.policy_version,
-                    ability,
-                    rules,
-                    capacity,
-                )?,
-                None,
-            )
-        };
-        let mut read_fields = BTreeMap::new();
-        let mut write_fields = BTreeMap::new();
-        for field in manifest
-            .compile_fields::<R>(
-                row.policy_version,
-                self.authority.registry(),
-                logical_ability,
-            )
-            .map_err(|_| abort_with(422, "Invalid published field rules"))?
-        {
-            let read = FieldRule::from_column(field.column, field.kind, field.read)?;
-            read.validate(&inner)?;
-            read_fields.insert(field.name.clone(), read);
-            if !field.write.is_empty() {
-                let write = FieldRule::from_column(field.column, field.kind, field.write)?;
-                write.validate(&inner)?;
-                write_fields.insert(field.name, write);
-            }
-        }
-        Ok(DynamicPolicy {
-            inner,
-            boundary,
-            object: object.to_owned(),
-            logical_ability: logical_ability.to_owned(),
-            discriminator,
-            permission,
-            read_fields,
-            write_fields,
-        })
+                        )
+                        .use_write_connection()
+                        .scalar::<i64>(),
+                    )
+                    .await?
+                    .ok_or_else(|| abort_with(503, "Dynamic permission catalog unavailable"))?;
+                    let catalog = PermissionCatalog::<R>::for_dynamic_object(
+                        ability,
+                        row.policy_version,
+                        object,
+                        logical_ability,
+                        spec.relationships.then_some(id),
+                        spec.grants,
+                    )
+                    .map_err(|_| abort_with(503, "Invalid dynamic permission catalog"))?;
+                    let policy = VersionedPolicy::with_dynamic_permissions(
+                        self.authority.clone(),
+                        row.policy_version,
+                        ability,
+                        rules,
+                        catalog,
+                        capacity,
+                    )?;
+                    (
+                        policy,
+                        Some(DynamicPermission {
+                            id,
+                            relationships: spec.relationships,
+                            grants: spec.grants,
+                        }),
+                    )
+                } else {
+                    (
+                        VersionedPolicy::new(
+                            self.authority.clone(),
+                            row.policy_version,
+                            ability,
+                            rules,
+                            capacity,
+                        )?,
+                        None,
+                    )
+                };
+                let mut read_fields = BTreeMap::new();
+                let mut write_fields = BTreeMap::new();
+                for field in manifest
+                    .compile_fields::<R>(
+                        row.policy_version,
+                        self.authority.registry(),
+                        logical_ability,
+                    )
+                    .map_err(|_| abort_with(422, "Invalid published field rules"))?
+                {
+                    let read = FieldRule::from_column(field.column, field.kind, field.read)?;
+                    read.validate(&inner)?;
+                    read_fields.insert(field.name.clone(), read);
+                    if !field.write.is_empty() {
+                        let write = FieldRule::from_column(field.column, field.kind, field.write)?;
+                        write.validate(&inner)?;
+                        write_fields.insert(field.name, write);
+                    }
+                }
+                Ok(DynamicPolicy {
+                    inner,
+                    boundary,
+                    object: object.to_owned(),
+                    logical_ability: logical_ability.to_owned(),
+                    discriminator,
+                    permission,
+                    read_fields,
+                    write_fields,
+                })
+            }),
+        )
+        .await
     }
 }
 // Exact snapshot validation; no syntactic or semantic equivalence guessing.

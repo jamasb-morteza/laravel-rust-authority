@@ -1,5 +1,9 @@
 //! Optional shared cache of immutable manifest source, not decisions.
 //! PostgreSQL must provide the current release and digest before every load.
+use crate::{
+    AuthorityMetrics, MetricEvent, MetricOperation,
+    metrics::{measure, record},
+};
 use laravel::{abort_with, cache::Repository};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -63,54 +67,90 @@ impl ManifestCacheConfig {
         &self,
         key: &str,
         digest: &str,
+        metrics: Option<&AuthorityMetrics>,
         load: F,
     ) -> laravel::Result<String>
     where
         F: AsyncFnOnce() -> laravel::Result<String>,
     {
-        let Ok(cache) = laravel::cache::store(&self.store) else {
-            return load().await;
-        };
-        if let Some(value) = self.read(&cache, key, digest).await {
-            return Ok(value);
-        }
-        let lock = cache.lock(&format!("{key}:fill"), Duration::from_secs(5));
-        match timeout(self.timeout, lock.acquire()).await {
-            Ok(Ok(true)) => {
-                let result = if let Some(value) = self.read(&cache, key, digest).await {
-                    Ok(value)
-                } else {
-                    let result = load().await;
-                    if let Ok(value) = &result {
-                        // Only an authoritative, digest-matching source
-                        // can be written. Late fills of identical immutable
-                        // content are harmless even after lease expiry.
-                        if matches_digest(value, digest) {
-                            let _ = timeout(self.timeout, cache.put(key, value, self.ttl)).await;
+        measure(metrics, MetricOperation::ManifestCacheLoad, async {
+            let Ok(cache) = laravel::cache::store(&self.store) else {
+                record(metrics, MetricEvent::ManifestStoreError, 1);
+                record(metrics, MetricEvent::ManifestWriterLoad, 1);
+                return load().await;
+            };
+            if let Some(value) = self.read(&cache, key, digest, metrics).await {
+                record(metrics, MetricEvent::ManifestHit, 1);
+                return Ok(value);
+            }
+            record(metrics, MetricEvent::ManifestMiss, 1);
+            let lock = cache.lock(&format!("{key}:fill"), Duration::from_secs(5));
+            match timeout(self.timeout, lock.acquire()).await {
+                Ok(Ok(true)) => {
+                    let result = if let Some(value) = self.read(&cache, key, digest, metrics).await
+                    {
+                        record(metrics, MetricEvent::ManifestHit, 1);
+                        Ok(value)
+                    } else {
+                        record(metrics, MetricEvent::ManifestWriterLoad, 1);
+                        let result = load().await;
+                        if let Ok(value) = &result {
+                            // Only authoritative, digest-matching source can be written.
+                            if matches_digest(value, digest)
+                                && !matches!(
+                                    timeout(self.timeout, cache.put(key, value, self.ttl)).await,
+                                    Ok(Ok(()))
+                                )
+                            {
+                                record(metrics, MetricEvent::ManifestWriteError, 1);
+                            }
                         }
+                        result
+                    };
+                    if !matches!(timeout(self.timeout, lock.release()).await, Ok(Ok(true))) {
+                        record(metrics, MetricEvent::ManifestReleaseError, 1);
                     }
                     result
-                };
-                let _ = timeout(self.timeout, lock.release()).await;
-                result
-            }
-            Ok(Ok(false)) => {
-                // Give a concurrent worker a bounded chance to populate.
-                sleep(self.timeout.min(Duration::from_millis(20))).await;
-                if let Some(value) = self.read(&cache, key, digest).await {
-                    Ok(value)
-                } else {
+                }
+                Ok(Ok(false)) => {
+                    record(metrics, MetricEvent::ManifestLockBusy, 1);
+                    sleep(self.timeout.min(Duration::from_millis(20))).await;
+                    if let Some(value) = self.read(&cache, key, digest, metrics).await {
+                        record(metrics, MetricEvent::ManifestHit, 1);
+                        Ok(value)
+                    } else {
+                        record(metrics, MetricEvent::ManifestWriterLoad, 1);
+                        load().await
+                    }
+                }
+                _ => {
+                    record(metrics, MetricEvent::ManifestLockError, 1);
+                    record(metrics, MetricEvent::ManifestWriterLoad, 1);
                     load().await
                 }
             }
-            _ => load().await,
-        }
+        })
+        .await
     }
 
-    async fn read(&self, cache: &Repository, key: &str, digest: &str) -> Option<String> {
+    async fn read(
+        &self,
+        cache: &Repository,
+        key: &str,
+        digest: &str,
+        metrics: Option<&AuthorityMetrics>,
+    ) -> Option<String> {
         match timeout(self.timeout, cache.get::<String>(key)).await {
             Ok(Ok(Some(value))) if matches_digest(&value, digest) => Some(value),
-            _ => None,
+            Ok(Ok(Some(_))) => {
+                record(metrics, MetricEvent::ManifestInvalid, 1);
+                None
+            }
+            Ok(Ok(None)) => None,
+            _ => {
+                record(metrics, MetricEvent::ManifestReadError, 1);
+                None
+            }
         }
     }
 }

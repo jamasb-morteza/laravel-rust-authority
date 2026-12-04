@@ -1,6 +1,6 @@
 //! Field-aware query operations. All fields influencing selection, order,
 //! or aggregate values must be independently readable on each included row.
-use crate::{AuthorizedQuery, FieldRule, VersionedPolicy};
+use crate::{AuthorizedQuery, FieldRule, MetricOperation, VersionedPolicy, metrics::measure};
 use authority_core::{AuthorizationContext, Compare, Kind, Resource, TransitionValue};
 use laravel::{
     abort_with,
@@ -182,7 +182,12 @@ impl<'a, R: Resource> FieldSearch<'a, R> {
     /// Count all matching rows, including readable NULL. Sort guards are
     /// part of the population even though ORDER BY is not used for count.
     pub async fn count(&self) -> laravel::Result<u64> {
-        self.scope.builder.count().await
+        measure(
+            self.row.authority().metrics(),
+            MetricOperation::SearchSql,
+            self.scope.builder.count(),
+        )
+        .await
     }
 
     /// Bounded offset page of native IDs. All sort fields are readable on
@@ -193,7 +198,12 @@ impl<'a, R: Resource> FieldSearch<'a, R> {
     {
         let query = self.ordered_page(offset, limit)?.select([R::ID_FIELD]);
         validate_statement(&query)?;
-        query.pluck(R::ID_FIELD).await
+        measure(
+            self.row.authority().metrics(),
+            MetricOperation::SearchSql,
+            query.pluck(R::ID_FIELD),
+        )
+        .await
     }
 
     /// Return the same sorted page with independently redacted projection
@@ -272,10 +282,13 @@ impl<'a, R: Resource> FieldSearch<'a, R> {
         for value in sql.bindings() {
             query = query.bind(value.clone());
         }
-        query
-            .select_one_as::<IntegerSummary>()
-            .await?
-            .ok_or_else(|| abort_with(503, "Aggregate unavailable"))
+        measure(
+            self.row.authority().metrics(),
+            MetricOperation::SearchSql,
+            query.select_one_as::<IntegerSummary>(),
+        )
+        .await?
+        .ok_or_else(|| abort_with(503, "Aggregate unavailable"))
     }
 }
 fn validate_statement(builder: &db::Builder) -> laravel::Result<db::Sql> {

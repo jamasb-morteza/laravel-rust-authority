@@ -1,5 +1,5 @@
 //! Bounded projections and independent field authorization.
-use crate::{AuthorizedQuery, VersionedPolicy, value_expr};
+use crate::{AuthorizedQuery, MetricOperation, VersionedPolicy, metrics::measure, value_expr};
 use authority_core::{
     Attribute, AuthorizationContext, Identifier, Kind, PermissionCatalog, Resource, ResourceId,
     Rule, TransitionValue, TypedField, Uuid, ValidatedPolicy,
@@ -59,13 +59,17 @@ impl<R: Resource, T: ReadableAttribute> FieldReadPolicy<R, T> {
         ctx: &AuthorizationContext,
         id: ResourceId<R>,
     ) -> laravel::Result<Option<Option<T::Output>>> {
-        self.scope(ctx)
-            .await?
-            .builder
-            .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-            .select([self.field.name()])
-            .first::<Option<T::Output>>()
-            .await
+        let scope = self.scope(ctx).await?;
+        measure(
+            self.row.authority().metrics(),
+            MetricOperation::FieldSql,
+            scope
+                .builder
+                .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+                .select([self.field.name()])
+                .first::<Option<T::Output>>(),
+        )
+        .await
     }
     /// Keyset page of authorized IDs and this one independently authorized
     /// field. NULL is preserved; unauthorized rows/fields are omitted.
@@ -78,15 +82,19 @@ impl<R: Resource, T: ReadableAttribute> FieldReadPolicy<R, T> {
     where
         R::Id: db::Decode,
     {
-        self.scope(ctx)
-            .await?
-            .builder
-            .filter(after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value()))))
-            .select([R::ID_FIELD, self.field.name()])
-            .order_by(R::ID_FIELD)
-            .limit(limit.min(1000))
-            .get::<(R::Id, Option<T::Output>)>()
-            .await
+        let scope = self.scope(ctx).await?;
+        measure(
+            self.row.authority().metrics(),
+            MetricOperation::FieldSql,
+            scope
+                .builder
+                .filter(after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value()))))
+                .select([R::ID_FIELD, self.field.name()])
+                .order_by(R::ID_FIELD)
+                .limit(limit.min(1000))
+                .get::<(R::Id, Option<T::Output>)>(),
+        )
+        .await
     }
 }
 
@@ -378,7 +386,12 @@ where
     for binding in sql.bindings() {
         query = query.bind(binding.clone());
     }
-    let rows = query.select().await?;
+    let rows = measure(
+        row.authority().metrics(),
+        MetricOperation::FieldSql,
+        query.select(),
+    )
+    .await?;
     let mut results = Vec::with_capacity(rows.len());
     for record in rows {
         let id = record.try_get::<R::Id>(0usize)?;
