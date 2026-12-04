@@ -19,4 +19,5 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql redis-server
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
       - run: scripts/test-distributed.sh
+      - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact workers::native_revision_worker
       - run: scripts/test-references.sh

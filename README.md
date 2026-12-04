@@ -199,8 +199,10 @@ allowlisted security-fact before/after snapshots. Actor, independent
 approver, operation, revision/version, time and optional host correlation
 UUID are recorded without application field values. Trusted workers can
 page the committed feed and dispatch native AuthorizationRevisionChanged
-events, persisting their own checkpoint after success. No automatic
-delivery or exactly-once claim. See docs/AUDIT-AND-EVENTS.md.
+events with a durable checkpoint. Opt-in native queue/scheduler workers
+provide bounded batches, retries, lease recovery and privacy-safe metrics.
+At-least-once delivery, not exactly-once. See docs/AUDIT-AND-EVENTS.md
+and [REVISION-WORKERS.md](docs/REVISION-WORKERS.md).
 
 ## Dynamic record duties and runtime schemas
 

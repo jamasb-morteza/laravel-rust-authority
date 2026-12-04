@@ -25,6 +25,46 @@ struct Checkpoint {
     busy: bool,
 }
 
+// The pinned framework keeps its transaction context private. A harmless
+// after-commit probe runs immediately only when there is no active transaction.
+// A deferred probe never touches the outbox or delivers an event.
+pub(crate) async fn require_transaction_free() -> laravel::Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let ran = Arc::new(AtomicBool::new(false));
+    let probe = ran.clone();
+    db::after_commit(move || async move {
+        probe.store(true, Ordering::Release);
+        Ok(())
+    })
+    .await?;
+    if !ran.load(Ordering::Acquire) {
+        return Err(abort_with(
+            409,
+            "Revision delivery requires a transaction-free scope",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn valid_consumer_key(key: &str) -> bool {
+    key.len() <= 63
+        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// Exact-boundary operational status read from the PostgreSQL writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevisionConsumerStatus {
+    pub checkpoint: i64,
+    pub pending_revisions: u64,
+    pub leased: bool,
+}
+
 /// Trusted worker configuration for one boundary and one consumer group.
 /// A callback runs outside the claim transaction. An expired lease may
 /// result in duplicate delivery; handlers MUST be idempotent by exact
@@ -43,12 +83,7 @@ impl RevisionConsumer {
         lease_seconds: u32,
     ) -> laravel::Result<Self> {
         if !authority.registry().config().accepts(boundary)
-            || name.is_empty()
-            || name.len() > 63
-            || !name.as_bytes()[0].is_ascii_lowercase()
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || !valid_consumer_key(name)
             || !(1..=300).contains(&lease_seconds)
         {
             return Err(abort_with(422, "Invalid revision consumer configuration"));
@@ -102,6 +137,22 @@ impl RevisionConsumer {
 
     pub async fn checkpoint(&self) -> laravel::Result<i64> {
         Ok(self.state().await?.cursor_revision)
+    }
+
+    /// Read backlog and lease state without claiming or acknowledging a revision.
+    pub async fn status(&self) -> laravel::Result<RevisionConsumerStatus> {
+        let state = self.state().await?;
+        if state.cursor_revision > state.revision {
+            return Err(abort_with(
+                503,
+                "Revision consumer checkpoint ahead of writer",
+            ));
+        }
+        Ok(RevisionConsumerStatus {
+            checkpoint: state.cursor_revision,
+            pending_revisions: state.revision.abs_diff(state.cursor_revision),
+            leased: state.busy,
+        })
     }
 
     /// Claim one exact next committed revision, invoke the trusted handler,
@@ -197,6 +248,7 @@ impl RevisionConsumer {
     /// Native Laravel event dispatch. Caller must be in the application
     /// scope and outside all database transactions to avoid deferred events.
     pub async fn dispatch_next(&self) -> laravel::Result<Delivery> {
+        require_transaction_free().await?;
         self.deliver_next(async |event| laravel::event::dispatch(event).await)
             .await
     }

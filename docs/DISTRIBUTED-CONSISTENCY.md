@@ -208,8 +208,9 @@ retry after handler failure, restart checkpoint, independent groups,
 cache miss/hit, digest mismatch, malformed value, lock contention,
 unavailable Redis and policy publication while old scopes exist.
 
-Remaining: automatic queue/scheduler worker, configurable backoff/
-dead-letter and operational metrics, explicit retention/compaction
+Native queue/scheduler integration and aggregate worker metrics are
+available (REVISION-WORKERS.md). Remaining: configurable backoff/custom
+dead-letter, broader cache/authorization metrics, explicit retention/compaction
 policy, cross-machine/failover and multi-process load/stampede benchmarks,
 distributed compiled artifacts and independent security review.
 

@@ -84,11 +84,12 @@ idempotent by boundary + revision. A listener failure returns an error
 without deleting the durable records; replay from the previously
 persisted checkpoint may redeliver earlier successful events in the page.
 The host supplies the checkpoint, retries, cadence and worker lifetime.
-Call dispatch_after outside ALL database transactions (native dispatch
-may defer inside an ambient transaction; no public framework transaction
-context check used here). There is no automatic delivery, exactly-once
-guarantee or native queue/scheduler worker. For a package-owned durable
-checkpoint use RevisionConsumer (see DISTRIBUTED-CONSISTENCY.md).
+Call dispatch_after outside ALL database transactions (the native relay
+rejects ambient transactions via the public after-commit API). For a
+package-owned durable checkpoint use RevisionConsumer (see
+DISTRIBUTED-CONSISTENCY.md); opt-in native queue/scheduler delivery is
+available via RevisionWorkers (see REVISION-WORKERS.md). No exactly-once
+guarantee.
 Critical revocation still uses live writer revision and statement-time
 grant validity, never asynchronous delivery.
 
@@ -98,8 +99,8 @@ Denied/failed attempts are deliberately not committed administrative
 changes and need a separate redacted denial audit policy. Read-decision
 audit, request-context correlation for long-lived cached policies,
 retention/erasure and privacy controls, privileged inspector, domain-
-specific event types, automatic retry/dead-letter workflow,
-queue/scheduler integration and external immutable export are pending.
+specific event types, custom dead-letter workflow and external immutable
+export are pending.
 Audit write amplification, large cascade and multi-process delivery
 benchmarks and independent security review remain required.
 
@@ -140,5 +141,6 @@ finite owner-token lease, claims the exact next revision, invokes
 an idempotent handler outside the claim transaction and acknowledges
 only with its own live token and previous cursor. No event deletion,
 security revision increment or new audit envelope on delivery.
-Host owns scheduling and retries; a crashed or cancelled worker is
-recoverable on lease expiry. See DISTRIBUTED-CONSISTENCY.md.
+Host owns scheduling configuration; native job retries and recurring
+polls are opt-in. A crashed or cancelled worker is recoverable on lease
+expiry. See DISTRIBUTED-CONSISTENCY.md and REVISION-WORKERS.md.

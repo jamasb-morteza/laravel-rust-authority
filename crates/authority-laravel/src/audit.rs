@@ -115,6 +115,7 @@ impl AuditStore {
         after: i64,
         limit: u32,
     ) -> laravel::Result<i64> {
+        crate::consumer::require_transaction_free().await?;
         let mut cursor = after;
         for event in self.events_after(boundary, after, limit).await? {
             laravel::event::dispatch(AuthorizationRevisionChanged {

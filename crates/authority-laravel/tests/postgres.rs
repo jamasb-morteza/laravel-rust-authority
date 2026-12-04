@@ -8418,3 +8418,6 @@ mod stress;
 #[cfg(feature = "postgres-rls")]
 #[path = "rls/mod.rs"]
 mod rls;
+
+#[path = "workers/mod.rs"]
+mod workers;

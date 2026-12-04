@@ -2,6 +2,10 @@
 
 ## Unreleased — 0.1.0
 
+- Opt-in native revision queue job and scheduler registration, bounded
+  delivery batches, fixed retry/timeout defaults, aggregate worker metrics
+  and exact-boundary writer-backed consumer backlog/lease status.
+
 - Four-crate embedded authorization engine with native Laravel Rust 0.1.5.
 - Single standalone/optional-tenant boundary and polymorphic identity API;
   fresh five-migration PostgreSQL schema. No compatibility or parallel schema.

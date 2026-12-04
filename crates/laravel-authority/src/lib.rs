@@ -16,6 +16,10 @@ pub use authority_laravel::{
     RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter, SearchRequest, SearchSort,
     SortDirection, TargetAssignmentPolicy, VersionedPolicy,
 };
+#[cfg(feature = "laravel")]
+pub use authority_laravel::{
+    DispatchRevisions, RevisionConsumerStatus, RevisionWorkerMetrics, RevisionWorkers,
+};
 pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]

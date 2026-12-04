@@ -38,10 +38,11 @@ pub mod testing;
 #[cfg(feature = "postgres-rls")]
 pub use rls::{RlsStatus, RlsTenantPolicy};
 mod search;
+mod workers;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
-pub use consumer::{Delivery, RevisionConsumer};
+pub use consumer::{Delivery, RevisionConsumer, RevisionConsumerStatus};
 pub use crud::{CreatePolicy, DeletePolicy};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
@@ -71,6 +72,7 @@ pub use revision::{BoundaryStatus, RevisionStore, VersionedPolicy};
 pub use search::{
     FieldSearch, IntegerSummary, SearchFilter, SearchRequest, SearchSort, SortDirection,
 };
+pub use workers::{DispatchRevisions, RevisionWorkerMetrics, RevisionWorkers};
 
 /// Application-owned configuration and explicit native connection binding.
 #[derive(Clone)]
@@ -83,12 +85,14 @@ pub struct Authority {
 pub struct AuthorityServiceProvider {
     authority: Authority,
     console_commands: bool,
+    revision_workers: Option<std::sync::Arc<RevisionWorkers>>,
 }
 impl AuthorityServiceProvider {
     pub fn new(authority: Authority) -> Self {
         Self {
             authority,
             console_commands: false,
+            revision_workers: None,
         }
     }
     /// Opt in only on trusted CLI hosts; never expose these commands as
@@ -97,11 +101,20 @@ impl AuthorityServiceProvider {
         self.console_commands = true;
         self
     }
+
+    /// Register trusted worker definitions on the scheduler and queue hosts.
+    pub fn with_revision_workers(mut self, workers: std::sync::Arc<RevisionWorkers>) -> Self {
+        self.revision_workers = Some(workers);
+        self
+    }
 }
 impl ServiceProvider for AuthorityServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.instance(self.authority.clone());
         app.migrations().add(db::migrations!("database/migrations"));
+        if let Some(workers) = &self.revision_workers {
+            app.instance(workers.clone());
+        }
         if self.console_commands {
             console::register(app.commands());
         }
