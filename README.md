@@ -329,6 +329,16 @@ Laravel on disposable PostgreSQL/Redis. See
 [REFERENCE-APPLICATIONS.md](docs/REFERENCE-APPLICATIONS.md).
 No real application credentials or external project changes.
 
+## Developer experience
+
+Optional derive generates existing typed Resource, EntityModel and
+AbilityMarker implementations and FIELD_* constants. Native
+Authority::current and typed model/resource ID extension traits
+reuse live lifecycle and row-scope APIs. Enable trusted read-only
+console commands via AuthorityServiceProvider::with_console_commands;
+enable test-helpers for assertions over native query results.
+See [DEVELOPER-EXPERIENCE.md](docs/DEVELOPER-EXPERIENCE.md).
+
 ## Verification
 
 ~~~sh

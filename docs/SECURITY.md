@@ -243,3 +243,13 @@ as credentials or protection from SQL injection. The raw tenant
 transaction is not a row/field/mutation permission. authorized_ids
 combines the native policy with RLS in the same transaction. Existing
 APIs are not automatically wrapped. See POSTGRESQL-RLS.md.
+
+
+Native console commands are disabled unless a trusted host opts in.
+They are read-only but expose internal registry, role, release and
+audit metadata; restrict OS/CLI access independently and do not
+proxy commands into HTTP routes. Typed derives and extension traits
+do not establish actor eligibility, bypass the existing verification
+transaction or confer mutation rights. Native test assertions
+propagate infrastructure errors and never fabricate authorization.
+See DEVELOPER-EXPERIENCE.md.

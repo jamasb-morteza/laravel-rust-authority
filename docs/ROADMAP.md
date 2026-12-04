@@ -27,14 +27,14 @@ release; never reset a host database automatically.
 
 | Area | Verified subset | Remaining |
 |---|---|---|
-| A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
+| A | Five-crate workspace (optional derive crate), native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host-verified time-limited actor context, lifecycle enrollment/rotation/suspension/retirement implemented; richer subject/context attributes and represented actors pending |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections, bounded field-aware search/sort/count/integer aggregates and sorted redacted pages | Grouped aggregates, global/full-text search, sorted keyset, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, multi-host failover and larger optimized-build benchmarks |
-| H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
+| H | Facade, typed DSL, dynamic manifest parser/diagnostics, typed model/resource extensions, optional derives, native opt-in read-only console commands, bounded test assertions and independent consumer | Broader derive declarations, host-specific CLI inspection/compilation/cache/graph workflows, reusable fixture/property helpers |
 | I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
 | J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
 | K | Independent locked executable facade consumer with five real backend scenarios: standalone, SaaS/RLS, file metadata, dynamic CRM, distributed | Full deployed HTTP/UI apps, production auth adapters and actual host integrations |
@@ -559,3 +559,28 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: AUTH-H02/H03/H07/H08 — Developer Experience, native extension/
   derive feasibility, console commands and test helpers; then remaining
   observability, security verification and release gates.
+
+
+## Developer experience and native console (2026-12-04)
+
+- AUTH-H02: Authority::current native container resolution,
+  verify_model_context and typed ModelIdExt/ResourceIdExt, with
+  existing verification and authoritative scope semantics.
+- AUTH-H03: opt-in authority-derive proc-macro crate, AuthorityResource,
+  AuthorityEntity, AuthorityAbility and typed FIELD_* constants.
+  Explicit native ID/tenant, validated metadata, core-only build,
+  compiler diagnostics, manual traits remain supported.
+- AUTH-H07: opt-in native authority:registry/status/audit/roles/health
+  and dynamic authority:policies. Bounded exact-boundary read-only
+  diagnostics, no generic administrative fact writes or reset.
+- AUTH-H08: opt-in testing module, assert_policy/assert_batch/assert_page
+  with native errors propagated; independent reference consumer uses
+  derives, extensions and assertions. Core-only and compile-fail
+  tests; native console integration with actual PostgreSQL.
+- See DEVELOPER-EXPERIENCE.md and ADR 0028. Remaining: full CLI
+  policy/cache/graph/cleanup workflows, dynamic/schema/relationship
+  derives, broader reusable fixtures/property generators, real
+  host authentication adapters and independent security review.
+- Next: AUTH-I08/I09 — native queue/scheduler integration and
+  operational observability; guarded operator workflows remain,
+  followed by AUTH-L security, property/fuzz and release gates.

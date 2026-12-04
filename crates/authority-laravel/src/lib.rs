@@ -13,11 +13,13 @@ use std::marker::PhantomData;
 mod administration;
 mod audit;
 mod authorized;
+mod console;
 mod consumer;
 mod crud;
 mod duties;
 #[cfg(feature = "dynamic-policy")]
 mod dynamic;
+mod extensions;
 mod fact_administration;
 mod fields;
 mod grants;
@@ -31,6 +33,8 @@ mod relationships;
 mod revision;
 #[cfg(feature = "postgres-rls")]
 mod rls;
+#[cfg(feature = "test-helpers")]
+pub mod testing;
 #[cfg(feature = "postgres-rls")]
 pub use rls::{RlsStatus, RlsTenantPolicy};
 mod search;
@@ -45,6 +49,7 @@ pub use dynamic::{
     DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
     DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };
+pub use extensions::{ModelIdExt, ResourceIdExt};
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{
     FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, ProjectedRow, ReadableAttribute,
@@ -62,7 +67,7 @@ pub use mutation::{
 };
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
-pub use revision::{RevisionStore, VersionedPolicy};
+pub use revision::{BoundaryStatus, RevisionStore, VersionedPolicy};
 pub use search::{
     FieldSearch, IntegerSummary, SearchFilter, SearchRequest, SearchSort, SortDirection,
 };
@@ -77,16 +82,29 @@ pub struct Authority {
 }
 pub struct AuthorityServiceProvider {
     authority: Authority,
+    console_commands: bool,
 }
 impl AuthorityServiceProvider {
     pub fn new(authority: Authority) -> Self {
-        Self { authority }
+        Self {
+            authority,
+            console_commands: false,
+        }
+    }
+    /// Opt in only on trusted CLI hosts; never expose these commands as
+    /// request-facing administration endpoints.
+    pub fn with_console_commands(mut self) -> Self {
+        self.console_commands = true;
+        self
     }
 }
 impl ServiceProvider for AuthorityServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.instance(self.authority.clone());
         app.migrations().add(db::migrations!("database/migrations"));
+        if self.console_commands {
+            console::register(app.commands());
+        }
     }
 }
 impl Authority {
@@ -106,6 +124,39 @@ impl Authority {
             audit_correlation: None,
             audit_actor: None,
         })
+    }
+
+    /// Resolve the host-registered native Laravel service in an application
+    /// scope. No default connection or implicit tenant fallback.
+    pub async fn current() -> laravel::Result<Self> {
+        Ok((*laravel::resolve::<Self>().await?).clone())
+    }
+
+    /// Resolve the typed model identity and verify current host credentials/
+    /// membership through the existing lifecycle transaction. The caller
+    /// must derive boundary/model/method from trusted authentication evidence.
+    pub async fn verify_model_context<M, F>(
+        &self,
+        boundary: authority_core::AuthorizationBoundary,
+        id: authority_core::ModelId<M>,
+        method: authority_core::AuthenticationMethod,
+        ttl_seconds: u32,
+        verify: F,
+    ) -> laravel::Result<authority_core::AuthorizationContext>
+    where
+        M: authority_core::EntityModel,
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            authority_core::EntityIdentity,
+        ) -> laravel::Result<bool>,
+    {
+        let identity = self
+            .registry
+            .resolve_model(boundary, id)
+            .map_err(|_| laravel::abort_with(403, "Invalid actor model or boundary"))?;
+        self.identities()
+            .verify_context(identity, method, ttl_seconds, verify)
+            .await
     }
 
     pub fn registry(&self) -> &authority_core::IdentityRegistry {

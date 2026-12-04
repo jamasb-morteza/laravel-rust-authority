@@ -5,15 +5,16 @@ pub use authority_core::*;
 pub use authority_laravel::{
     AbilityMarker, AuditChange, AuditEvent, AuditStore, Authority, AuthorityServiceProvider,
     AuthorizationRevisionChanged, Authorized, AuthorizedMutationPolicy, AuthorizedPolicy,
-    AuthorizedQuery, AuthorizedUpdate, CreatePolicy, DecisionReport, DelegationDepth,
-    DelegationRequest, DeletePolicy, Delivery, DutyAction, DutyStore, FactAdminAction,
-    FactAdministration, FactChange, FactChangeResult, FieldProjection, FieldReadPolicy, FieldRule,
-    FieldSearch, FieldVisibility, GrantId, GrantStore, GrantTerms, IdentityLifecycle, ImpactKind,
-    ImpactRow, InspectionRow, IntegerSummary, MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH,
-    MutationPatch, MutationPolicy, PermissionPaths, PolicyImpact, ProjectedRow, RbacStore,
-    ReadableAttribute, RelationshipStore, RelationshipSubject, RevisionConsumer, RevisionStore,
-    Role, RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter,
-    SearchRequest, SearchSort, SortDirection, TargetAssignmentPolicy, VersionedPolicy,
+    AuthorizedQuery, AuthorizedUpdate, BoundaryStatus, CreatePolicy, DecisionReport,
+    DelegationDepth, DelegationRequest, DeletePolicy, Delivery, DutyAction, DutyStore,
+    FactAdminAction, FactAdministration, FactChange, FactChangeResult, FieldProjection,
+    FieldReadPolicy, FieldRule, FieldSearch, FieldVisibility, GrantId, GrantStore, GrantTerms,
+    IdentityLifecycle, ImpactKind, ImpactRow, InspectionRow, IntegerSummary,
+    MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH, ModelIdExt, MutationPatch, MutationPolicy,
+    PermissionPaths, PolicyImpact, ProjectedRow, RbacStore, ReadableAttribute, RelationshipStore,
+    RelationshipSubject, ResourceIdExt, RevisionConsumer, RevisionStore, Role, RoleAdminDecision,
+    RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter, SearchRequest, SearchSort,
+    SortDirection, TargetAssignmentPolicy, VersionedPolicy,
 };
 pub use authority_relational::ReadScope;
 
@@ -28,3 +29,11 @@ pub use authority_laravel::ManifestCacheConfig;
 
 #[cfg(feature = "postgres-rls")]
 pub use authority_laravel::{RlsStatus, RlsTenantPolicy};
+
+#[cfg(feature = "derive")]
+pub use authority_derive::{AuthorityAbility, AuthorityEntity, AuthorityResource};
+#[cfg(feature = "test-helpers")]
+pub use authority_laravel::testing;
+
+#[cfg(feature = "derive")]
+pub mod derive_contract;

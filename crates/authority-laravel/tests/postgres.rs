@@ -8073,6 +8073,20 @@ async fn provider_boots() -> laravel::Result<()> {
         .create();
     app.boot().await?;
     let _authority = app.resolve::<Authority>().await;
+    app.scope(async || {
+        let resolved = Authority::current().await?;
+        assert_eq!(
+            resolved.registry().config(),
+            bigint_authority().registry().config()
+        );
+        assert!(
+            laravel::console::commands()
+                .find_subcommand("authority:status")
+                .is_none()
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -8086,7 +8100,8 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         .replace_env(Env::default())
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
-            providers.add(AuthorityServiceProvider::new(bigint_authority()));
+            providers
+                .add(AuthorityServiceProvider::new(bigint_authority()).with_console_commands());
         })
         .with_events(|events, _| {
             events.listen(audit_listener);
@@ -8161,6 +8176,76 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         .create();
     app.boot().await?;
     app.command("migrate --force").await.assert_successful();
+    app.command("authority:registry")
+        .await
+        .assert_successful()
+        .assert_output_contains("user BigInt");
+    app.command("authority:status").await.assert_failed();
+    app.command("authority:status --tenant invalid")
+        .await
+        .assert_failed();
+    app.command("authority:status --tenant 99999")
+        .await
+        .assert_failed();
+    app.command("authority:audit --tenant 99999")
+        .await
+        .assert_failed();
+    app.scope(async || {
+        initialize(boundary(99998_i64), 1).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    app.command("authority:status --tenant 99998")
+        .await
+        .assert_successful()
+        .assert_output_contains("Policy version: 1")
+        .assert_output_contains("Revision: 0");
+    app.command("authority:audit --tenant 99998 --after -1 --limit 1")
+        .await
+        .assert_successful()
+        .assert_output_contains("revision=0 version=1 action=boundary_initialized")
+        .assert_output_contains("Next cursor: 0");
+    app.command("authority:audit --tenant 99998 --limit 501")
+        .await
+        .assert_failed();
+    app.command("authority:audit --tenant 99998 --after -2")
+        .await
+        .assert_failed();
+
+    app.command("authority:health --tenant 99998")
+        .await
+        .assert_successful()
+        .assert_output_contains("Identity registry: OK");
+    app.command("authority:health --tenant 99999")
+        .await
+        .assert_failed();
+    app.scope(async || {
+        let a = Authority::current().await?;
+        let cat = PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "dx.view")])
+            .unwrap();
+        let rbac = a.rbac(cat);
+        rbac.provision(boundary(99998_i64)).await?;
+        rbac.create_role(boundary(99998_i64), "dx_reader").await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    app.command("authority:roles --tenant 99998 --limit 1")
+        .await
+        .assert_successful()
+        .assert_output_contains("role=dx_reader");
+    app.command("authority:roles --tenant 99998 --limit 0")
+        .await
+        .assert_failed();
+    #[cfg(feature = "dynamic-policy")]
+    {
+        app.command("authority:policies --tenant 99998")
+            .await
+            .assert_successful()
+            .assert_output_contains("Next offset: 0");
+        app.command("authority:policies --tenant 99998 --offset 100001")
+            .await
+            .assert_failed();
+    }
     app.scope(async || {
         #[cfg(feature="postgres-rls")]
         if std::env::var_os("AUTHORITY_TEST_RLS_ONLY").is_some(){
@@ -8174,6 +8259,34 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         initialize(boundary(1_i64), 1).await?;
         initialize(boundary(2_i64), 1).await?;
         let context = verified_context(boundary(1_i64), principal(boundary(1_i64), 7_i64)).await?;
+        let resolved=Authority::current().await?;
+        let state=resolved.revisions().status(boundary(1_i64)).await?;
+        assert_eq!(state.policy_version,1);
+        assert!(resolved.revisions().status(boundary(99999_i64)).await.is_err());
+        assert!(resolved.revisions().status(boundary(Uuid::from_u128(1))).await.is_err());
+        struct DxUser;
+        impl EntityModel for DxUser {type Id=i64;const ALIAS:&'static str="user";}
+        let typed=resolved.verify_model_context(boundary(1_i64),ModelId::<DxUser>::new(7),
+            AuthenticationMethod::Mfa,900,async |_,actor|Ok(actor==context.actor())).await?;
+        assert_eq!(typed.actor(),context.actor());
+        assert!(resolved.verify_model_context(boundary(1_i64),ModelId::<DxUser>::new(7),
+            AuthenticationMethod::Mfa,900,async |_,_|Ok(false)).await.is_err());
+        assert!(resolved.verify_model_context(boundary(Uuid::from_u128(1)),ModelId::<DxUser>::new(7),
+            AuthenticationMethod::Mfa,900,async |_,_|panic!("wrong boundary")).await.is_err());
+        #[cfg(feature="test-helpers")]
+        {
+            use authority_laravel::testing::{assert_policy,assert_batch,assert_page};
+            let policy=resolved.policy::<File>(1,Ability::View,rules(),4)?;
+            let expected=[(ResourceId::new(1),true),(ResourceId::new(2),false),(ResourceId::new(999),false),(ResourceId::new(1),true)];
+            assert_policy(&policy,&typed,&expected).await?;
+            let scoped=policy.query(&typed).await?;
+            assert_batch(&scoped,&expected).await?;
+            assert_page(&scoped,None,10,&[1]).await?;
+            let missing=Authority::new(resolved.registry().clone(),"unregistered_test_connection")?;
+            let missing=missing.policy::<File>(1,Ability::View,rules(),4)?;
+            assert!(assert_policy(&missing,&typed,&[(ResourceId::new(1),false)]).await.is_err());
+        }
+
         let plan = compile::<File>(&context, Ability::View, &rules()).unwrap();
         let scoped = bigint_authority().query(&plan)?;
         let user = Member { id: 7, tenant_id: 1, password: None, remember_token: None };

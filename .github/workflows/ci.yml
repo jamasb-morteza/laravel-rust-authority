@@ -13,6 +13,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - run: cargo test -p laravel-authority --no-default-features --locked
+      - run: cargo test -p laravel-authority --no-default-features --features derive --locked
       - run: scripts/test-consumer.sh
       - run: cargo doc --workspace --all-features --no-deps --locked
       - run: sudo apt-get update && sudo apt-get install -y postgresql redis-server

@@ -25,6 +25,14 @@ struct State {
     revision: i64,
 }
 
+/// Current writer metadata for one explicitly configured boundary.
+/// This is not authorization evidence or a cached decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundaryStatus {
+    pub policy_version: i64,
+    pub revision: i64,
+}
+
 /// Trusted host administration API. Authorize the administrative action before
 /// calling. All affected authorization state must be in the same transaction.
 pub struct RevisionStore {
@@ -34,6 +42,25 @@ impl RevisionStore {
     pub fn new(authority: Authority) -> Self {
         Self { authority }
     }
+    /// Read current version/revision outside ambient snapshots. Missing
+    /// boundary and unavailable writer are errors, never default values.
+    pub async fn status(&self, boundary: AuthorizationBoundary) -> laravel::Result<BoundaryStatus> {
+        let key = boundary.key();
+        let conn = self.authority.connection(boundary)?.outside_transaction();
+        let state = db::query!(
+            conn,
+            "SELECT policy_version,revision FROM authority_boundaries WHERE boundary_key={key}"
+        )
+        .use_write_connection()
+        .select_one_as::<State>()
+        .await?
+        .ok_or_else(|| abort_with(404, "Authorization boundary not provisioned"))?;
+        Ok(BoundaryStatus {
+            policy_version: state.policy_version,
+            revision: state.revision,
+        })
+    }
+
     /// Explicit provisioning; never replaces an existing revision.
     pub async fn initialize(
         &self,

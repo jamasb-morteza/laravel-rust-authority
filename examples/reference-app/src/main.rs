@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
         .replace_env(Env::default())
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
-            providers.add(AuthorityServiceProvider::new(bootstrap));
+            providers.add(AuthorityServiceProvider::new(bootstrap).with_console_commands());
         })
         .with_config(move |config, _| {
             config.database.default = CONNECTION.into();
@@ -171,6 +171,10 @@ async fn main() -> Result<()> {
         return app.scope(async || distributed::revoke_worker().await).await;
     }
     assert!(std::env::args().len() == 1, "Unknown reference command");
+    app.command("authority:registry")
+        .await
+        .assert_successful()
+        .assert_output_contains("Mode: Standalone");
     app.command("migrate --force").await.assert_successful();
     app.scope(async || {
         db::connection(CONNECTION)?

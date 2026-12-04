@@ -1,34 +1,19 @@
 //! K02: shared-DB SaaS, UUID tenants, tenant-local IDs and inherited RBAC.
 use super::*;
-struct Invoice;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ability {
     Read,
 }
-impl Resource for Invoice {
-    type Id = i64;
-    type Ability = Ability;
-    const TABLE: &'static str = "reference_invoices";
-    const TENANT_FIELD: Option<&'static str> = Some("tenant_id");
-    const TENANT_KIND: Option<Kind> = Some(Kind::Uuid);
-    const FIELDS: &'static [Field] = &[
-        Field {
-            name: "id",
-            kind: Kind::Integer,
-        },
-        Field {
-            name: "tenant_id",
-            kind: Kind::Uuid,
-        },
-        Field {
-            name: "total",
-            kind: Kind::Integer,
-        },
-        Field {
-            name: "internal_cost",
-            kind: Kind::Integer,
-        },
-    ];
+#[derive(AuthorityResource)]
+#[authority(table="reference_invoices",ability=Ability)]
+#[allow(dead_code)]
+struct Invoice {
+    #[authority(id)]
+    id: i64,
+    #[authority(tenant)]
+    tenant_id: Uuid,
+    total: i64,
+    internal_cost: i64,
 }
 pub async fn run() -> Result<()> {
     let a = authority(
@@ -73,8 +58,8 @@ pub async fn run() -> Result<()> {
     assert_eq!(read()?.query(&other).await?.count().await?, 0);
     rbac.grant_direct_permission(foreign, other.actor(), Ability::Read)
         .await?;
-    let total = TypedField::<Invoice, i64>::new("total");
-    let internal_cost = TypedField::<Invoice, i64>::new("internal_cost");
+    let total = Invoice::FIELD_TOTAL;
+    let internal_cost = Invoice::FIELD_INTERNAL_COST;
     let projection = FieldProjection::new(
         read()?,
         vec![

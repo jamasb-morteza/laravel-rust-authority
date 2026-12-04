@@ -200,6 +200,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "authority-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "authority-laravel"
 version = "0.1.0"
 dependencies = [
@@ -1692,6 +1701,7 @@ name = "laravel-authority"
 version = "0.1.0"
 dependencies = [
  "authority-core",
+ "authority-derive",
  "authority-laravel",
  "authority-relational",
 ]

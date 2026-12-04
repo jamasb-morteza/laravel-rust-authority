@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/authority-core", "crates/authority-relational", "crates/authority-laravel", "crates/laravel-authority"]
+members = ["crates/authority-core", "crates/authority-relational", "crates/authority-laravel", "crates/laravel-authority", "crates/authority-derive"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+authority-derive = { path = "crates/authority-derive" }
 authority-core = { path = "crates/authority-core" }
 authority-relational = { path = "crates/authority-relational" }
 authority-laravel = { path = "crates/authority-laravel" }

@@ -312,3 +312,15 @@ terminal delete, dynamic CRM field restrictions and retention, separate
 OS process revocation and durable consumer retry/restart. CI runs
 this alongside the package integration suite. No existing host
 service, authentication session or external product is used.
+
+
+## Developer experience
+
+Core-only derive tests validate generated metadata, typed fields and
+compile-fail cases. All-features tests include ability markers.
+Native console integration runs commands with the actual provider,
+writer and typed boundary, rejects malformed/missing tenants and
+page limits, validates registry and audit head, and tests native
+typed actor verification and bounded query assertions (including
+connection failure). The independently locked reference app uses
+derive, ModelIdExt/ResourceIdExt and test-helpers in live scenarios.

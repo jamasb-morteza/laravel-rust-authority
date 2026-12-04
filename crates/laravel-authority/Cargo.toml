@@ -7,6 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+derive = ["dep:authority-derive"]
+test-helpers = ["laravel", "authority-laravel/test-helpers"]
 postgres-rls = ["laravel", "authority-laravel/postgres-rls"]
 default = ["laravel"]
 laravel = ["dep:authority-laravel"]
@@ -14,6 +16,7 @@ dynamic-policy = ["authority-core/dynamic-policy", "authority-laravel?/dynamic-p
 distributed-cache = ["laravel", "dynamic-policy", "authority-laravel/distributed-cache"]
 
 [dependencies]
+authority-derive = { workspace = true, optional = true }
 authority-core.workspace = true
 authority-relational.workspace = true
 authority-laravel = { workspace = true, optional = true }

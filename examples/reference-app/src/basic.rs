@@ -1,44 +1,29 @@
 //! K01: a standalone editorial application with no tenant column.
 use super::*;
 
+#[derive(AuthorityEntity)]
+#[authority(alias="user",id=i64)]
 struct User;
-impl EntityModel for User {
-    type Id = i64;
-    const ALIAS: &'static str = "user";
-}
-struct Article;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ability {
     Read,
     Edit,
 }
-impl Resource for Article {
-    type Id = i64;
-    type Ability = Ability;
-    const TABLE: &'static str = "reference_articles";
-    const FIELDS: &'static [Field] = &[
-        Field {
-            name: "id",
-            kind: Kind::Integer,
-        },
-        Field {
-            name: "owner_id",
-            kind: Kind::Integer,
-        },
-        Field {
-            name: "title",
-            kind: Kind::Text,
-        },
-        Field {
-            name: "published",
-            kind: Kind::Boolean,
-        },
-    ];
+
+#[derive(AuthorityResource)]
+#[authority(table="reference_articles",ability=Ability)]
+#[allow(dead_code)]
+struct Article {
+    #[authority(id)]
+    id: i64,
+    owner_id: i64,
+    title: String,
+    published: bool,
 }
+#[derive(AuthorityAbility)]
+#[authority(resource=Article,ability=Ability::Read)]
 struct ReadArticle;
-impl AbilityMarker<Article> for ReadArticle {
-    const ABILITY: Ability = Ability::Read;
-}
 
 pub async fn run() -> Result<()> {
     let a = authority(
@@ -61,9 +46,9 @@ pub async fn run() -> Result<()> {
         )
         .statement()
         .await?;
-    let owner = TypedField::<Article, i64>::new("owner_id");
-    let title = TypedField::<Article, &'static str>::new("title");
-    let published = TypedField::<Article, bool>::new("published");
+    let owner = Article::FIELD_OWNER_ID;
+    let title = Article::FIELD_TITLE;
+    let published = Article::FIELD_PUBLISHED;
     let read = || {
         a.policy(
             1,
@@ -83,6 +68,39 @@ pub async fn run() -> Result<()> {
         read()?.query(&bob).await?.ids_after(None, 10).await?,
         vec![2, 3]
     );
+    let typed = a
+        .verify_model_context(
+            b,
+            ModelId::<User>::new(1),
+            AuthenticationMethod::Mfa,
+            900,
+            member,
+        )
+        .await?;
+    testing::assert_policy(
+        &read()?,
+        &typed,
+        &[
+            (ResourceId::new(1), true),
+            (ResourceId::new(3), false),
+            (ResourceId::new(999), false),
+        ],
+    )
+    .await?;
+    assert!(
+        ResourceId::<Article>::new(1)
+            .is_allowed(&read()?, &typed)
+            .await?
+    );
+    assert!(
+        !ResourceId::<Article>::new(3)
+            .is_allowed(&read()?, &typed)
+            .await?
+    );
+    let extended = ModelId::<User>::new(1)
+        .verify_with(&a, b, AuthenticationMethod::Mfa, 900, member)
+        .await?;
+    assert_eq!(extended.actor(), typed.actor());
     let read_title =
         || FieldRule::new(title, vec![Rule::allow(Ability::Read, TypedExpr::always())]);
     let service = AuthorizedPolicy::<Article, ReadArticle>::new(read()?, vec![read_title()?])?;

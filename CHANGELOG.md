@@ -119,3 +119,10 @@
 - Independent locked public-facade reference app and CI runner for
   five executable standalone, SaaS/RLS, file-sharing, dynamic CRM and
   distributed authorization scenarios on disposable services.
+
+
+- Optional typed resource/entity/ability-marker derives and FIELD_*
+  constants, native container and model/resource ID extensions.
+- Opt-in native read-only console commands for registry, current
+  revision, audit, roles, health and active dynamic logical objects.
+- Opt-in authoritative test assertions and derived reference consumer.
