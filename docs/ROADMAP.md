@@ -778,3 +778,12 @@ product capabilities, migrations, runtime dependencies or API changes
 until release qualification. Only blocker fixes, CI/test and
 documentation changes are in scope. See RELEASE-CANDIDATE.md for
 open sign-off gates. Production and registry publication remain NO-GO.
+
+
+- Final maintainer review: candidate 0f6f535 hosted CI 7/7, selected
+  Rust/PostgreSQL matrix 25/25. Fresh registry/archive 407/407,
+  zero yanked/advisory matches. Fixed package MIT notice omission
+  and canonical repository metadata; added package content and
+  isolated local assembly checks. No feature or runtime change.
+  Independent security/legal, real multi-host and publication
+  authorization remain open; see RELEASE-CANDIDATE.md.

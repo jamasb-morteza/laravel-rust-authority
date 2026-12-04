@@ -32,6 +32,8 @@ jobs:
       - run: scripts/test-references.sh
       - run: scripts/audit-dependencies.py
       - run: scripts/check-dependency-archives.py --available
+      - run: scripts/check-package-contents.sh
+      - run: scripts/test-registry-assembly.sh
   fuzz:
     runs-on: ubuntu-latest
     steps:

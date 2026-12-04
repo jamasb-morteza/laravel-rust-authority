@@ -208,3 +208,18 @@ scope, outstanding gates, independent review handoff and sign-off
 roles. Only release-blocking fixes, CI/test and documentation changes
 are in scope. Revalidate affected evidence on the final candidate.
 Production and registry publication remain NO-GO.
+
+
+## Final security/distribution review
+
+See reviews/2026-12-04-final-security-distribution-review.md.
+CI run 47338775162 on candidate 0f6f535 succeeded (7/7 jobs, 25/25
+selected compatibility fixtures). Fresh OSV and archive/index
+checks: 407 exact versions, zero advisory matches and zero yanked.
+Package-content review found the root MIT text absent from individual
+crate archives. All five now carry the identical notice and CI verifies
+their inventory; canonical repository URL corrected. Local staged
+registry assembly of all five succeeded in a disposable extracted
+copy; no upload. Real leaf crate verification passed. Full staged
+verification, repeat CI at the corrected SHA, independent review,
+legal/provenance and multi-host sign-off remain open.

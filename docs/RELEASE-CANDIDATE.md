@@ -18,13 +18,13 @@ until all required gates pass and the owner explicitly approves.
 | Optimized local benchmark | PASS (bounded) | Default optimized profile; dedicated binary; 12.858s workload, correctness/fault checks passed; no production SLO |
 | Local logical and physical recovery | PASS (fixture) | pg_dump/restore, pg_basebackup, WAL/PITR, local streaming switchover, eight nonregressing sequences |
 | Strict production restore admission | OPEN | Physical sequence allocation differs; independent latest checkpoint and operator review required |
-| Hosted CI at candidate SHA | OPEN | Require successful checks and every compatibility cell for exact candidate SHA |
-| Rust minimum / PG majors | OPEN | 1.99.0 installation timed out locally; PG15 registry denied; 16/17 not exercised; local 1.100.1 / PG18.7 passed |
+| Hosted CI at qualified candidate SHA | PASS at 0f6f535 | Run 47338775162: 7/7 jobs; repeat after packaging corrections |
+| Rust minimum / PG majors | PASS (selected fixtures) | CI stable x PG15.20/16.16/17.12/18.7; Rust 1.99.0 x PG18.7; 25/25 selected fixtures; broader platform/host validation remains |
 | Independent security review | OPEN | Independent qualified reviewer, reproducible findings, fixes and independent retest |
 | Actual multi-host failover | OPEN | Separate authorized hosts, fenced writer, partition/recovery, no stale allow or replay; representative soak |
 | Dependency legal/provenance | OPEN | 407 verified archives, 739 collected notice files, 11 unresolved notices; review upstream provenance, license choice/obligations and fresh advisories |
 | Local source package | PASS at baseline | Verified extracted archive build; regenerate against final candidate |
-| Registry assembly / signed release | OPEN | Explicit owner authorization, versioned package names and dependency order, verified registry artifacts and signed provenance |
+| Registry assembly / signed release | PARTIAL | Five local staged archives assembled without upload, leaf verification passed; exact final hosted checks, full verification, signed provenance and owner approval remain |
 | Production deployment | OPEN | Host authentication/approval adapter, database least privilege, operator admission and recovery/rollback runbooks |
 
 Baseline evidence: QUALIFICATION.md, DISTRIBUTED-BENCHMARK.md,
@@ -81,3 +81,18 @@ badge alone cannot replace a required human approval. The workspace's
 publish=false is intentional. The final owner approves the exact immutable
 release commit, artifacts, release notes, supported versions, package names
 and distribution plan separately.
+
+
+## Maintainer distribution review
+
+See [dated review](reviews/2026-12-04-final-security-distribution-review.md).
+The first candidate's exact CI run passed. Fresh index/archives 407/407,
+zero yanked and zero matching OSV advisories. The Linux selected
+normal/build graphs include 1/318/328 external packages with no
+missing notice-member archive; full lockfile still has 11 unresolved
+notice-member reviews. The five individual crates now carry the root MIT
+notice and corrected canonical repository metadata. Package-file and
+local registry-assembly checks are added to CI. These packaging-only
+fixes create a new candidate SHA; do not attach the earlier CI success
+to that SHA until it has completed its own checks. No independent
+security/legal or production authorization.

@@ -27,5 +27,6 @@ scripts/bench-distributed.py
 scripts/fuzz-manifest.sh
 scripts/audit-dependencies.py
 scripts/check-dependency-archives.py --available
+scripts/check-package-contents.sh
 printf '\nAUTOMATED_PRE_RELEASE_CHECKS=PASS\n'
 printf 'Publication remains subject to manual release gates (docs/RELEASE-GATES.md).\n'

@@ -61,3 +61,14 @@ build-script and native/system dependency review, supported target/MSRV
 validation and repeat advisory scan at release. Archive checksum matching
 proves correspondence to committed lock metadata, not trusted upstream
 provenance or absence of malicious code. No legal clearance claimed.
+
+
+Fresh final candidate review (2026-12-04): live public sparse index
+matched all 407 checksums, zero yanked/unavailable after four transport
+retries. Locked x86_64 Linux normal+build feature graphs (dev excluded)
+contain 1 core-only, 318 default, 328 all-feature external versions,
+none of the 11 unresolved notice-member archives. This narrows the
+Linux review scope, not legal clearance or all-target support.
+All-feature selected graph contains 39 custom-build targets and
+ring 0.17.14 native links. Upstream provenance, actual source/build
+script review, license choices and other targets remain open.

@@ -41,3 +41,13 @@ and bound relationship keys support owned runtime names; Permission
 is Clone rather than Copy, with_relation is no longer const, and key
 accessors borrow from their catalog. Existing static constructor usage
 is otherwise unchanged. dynamic. and dynamic- prefixes are reserved.
+
+
+Hosted candidate 0f6f535, CI run 47338775162, passed all seven jobs
+including selected fixture matrix stable x PostgreSQL 15.20/16.16/
+17.12/18.7 and Rust 1.99.0 x PostgreSQL 18.7 (25/25 selected native
+security/migration fixtures). This supersedes the earlier local-only
+network blockers for those exact matrix cells. It does not imply full
+RLS/restore/load testing of every major, other operating systems or
+all feature/platform combinations. Subsequent packaging corrections
+require their own candidate CI result.
