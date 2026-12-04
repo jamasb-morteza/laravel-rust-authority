@@ -299,3 +299,16 @@ the feature; no real database or application role is modified.
 
 For a fast isolated RLS iteration, set AUTHORITY_TEST_RLS_ONLY=1 with
 scripts/test-distributed.sh; unset it for the complete integration suite.
+
+
+## Independent executable reference application
+
+scripts/test-references.sh builds/lints the independently locked
+examples/reference-app manifest, then runs all five AUTH-K backend
+scenarios on disposable PostgreSQL/Redis. Real native provider
+migrations, domain membership verifier, standalone guarded services,
+UUID-tenant RBAC and non-owner RLS, file sharing/anchored create/
+terminal delete, dynamic CRM field restrictions and retention, separate
+OS process revocation and durable consumer retry/restart. CI runs
+this alongside the package integration suite. No existing host
+service, authentication session or external product is used.

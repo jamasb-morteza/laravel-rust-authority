@@ -318,6 +318,17 @@ using the existing policy compiler. This is defense in depth, not
 automatic full row/field RLS or a defense against hostile SQL. See
 [POSTGRESQL-RLS.md](docs/POSTGRESQL-RLS.md).
 
+## Executable reference integrations
+
+Run `scripts/test-references.sh` for the independent Cargo application
+in examples/reference-app. Five backend scenarios demonstrate
+standalone authorization, UUID-tenant SaaS with RLS, RoxiFile-inspired
+sharing and guarded CRUD, RoxiRM-inspired dynamic CRM, and distributed
+revocation plus durable consumers. Uses the public facade and native
+Laravel on disposable PostgreSQL/Redis. See
+[REFERENCE-APPLICATIONS.md](docs/REFERENCE-APPLICATIONS.md).
+No real application credentials or external project changes.
+
 ## Verification
 
 ~~~sh

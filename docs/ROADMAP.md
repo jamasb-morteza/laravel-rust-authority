@@ -37,7 +37,7 @@ release; never reset a host database automatically.
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
 | J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
-| K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
+| K | Independent locked executable facade consumer with five real backend scenarios: standalone, SaaS/RLS, file metadata, dynamic CRM, distributed | Full deployed HTTP/UI apps, production auth adapters and actual host integrations |
 | L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
 
 ## AUTH-B09 — Polymorphic identities (P0)
@@ -533,3 +533,29 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   comprehensive denial audit or failover/performance guarantee.
 - Next: reference consumer integrations (AUTH-K), developer
   experience/operational workflows, and release/security gates.
+
+
+## Independent executable references (2026-12-04)
+
+- AUTH-K01: standalone editorial app with verified domain membership,
+  typed row/field read proof, guarded draft mutation and suspension.
+- AUTH-K02: two UUID tenant boundaries sharing tenant-local invoice
+  IDs, inherited RBAC, direct Deny, field-aware aggregation and
+  separate non-owner RLS reader applying the same mapped ability.
+- AUTH-K03: file/folder metadata, direct and userset sharing grants,
+  locked-file Deny, anchored creation, guarded terminal deletion and
+  revocation. No actual file transport or RoxiFile changes.
+- AUTH-K04: logical invoice/ticket schemas, object-specific permissions,
+  field redaction/search/write constraints, same-fact simulation and
+  exact-manifest retention adding another object. No RoxiRM changes.
+- AUTH-K05: native Redis-backed manifest cache, independent process
+  commits Deny, stale/fresh scopes fail closed, durable consumer
+  retry/checkpoint/restart. No multi-host capacity claim.
+- examples/reference-app is an independent locked Cargo application,
+  five backend scenario modules, public facade only. scripts/test-references.sh
+  compiles and executes all five against disposable PostgreSQL/Redis
+  and is included in CI. See REFERENCE-APPLICATIONS.md. Remaining:
+  full deployed HTTP/UI reference apps and host-specific integration.
+- Next: AUTH-H02/H03/H07/H08 — Developer Experience, native extension/
+  derive feasibility, console commands and test helpers; then remaining
+  observability, security verification and release gates.

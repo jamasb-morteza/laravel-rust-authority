@@ -114,3 +114,8 @@
 - Optional PostgreSQL tenant/lifecycle/revision RLS with explicit
   owner installation, transaction-local context, restricted login
   diagnostics and native compiled authorized ID pages.
+
+
+- Independent locked public-facade reference app and CI runner for
+  five executable standalone, SaaS/RLS, file-sharing, dynamic CRM and
+  distributed authorization scenarios on disposable services.

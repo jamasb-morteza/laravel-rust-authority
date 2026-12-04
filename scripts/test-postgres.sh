@@ -17,4 +17,9 @@ pg_ctl -D "$tmp/db" -l "$tmp/log" -o "-h 127.0.0.1 -p $port -k $tmp" -w start >/
 export AUTHORITY_TEST_PG_SOCKET="$tmp"
 export AUTHORITY_TEST_PG_PORT="$port"
 export AUTHORITY_TEST_DATABASE_URL="postgresql://authority_test:$password@127.0.0.1:$port/postgres"
-cargo test --locked -p authority-laravel --features "${AUTHORITY_TEST_FEATURES:-dynamic-policy}" --test postgres -- --ignored --exact postgres_single_checks_match_row_scope
+# Optional executable workload uses exactly this disposable fixture.
+if (( $# )); then
+  "$@"
+else
+  cargo test --locked -p authority-laravel --features "${AUTHORITY_TEST_FEATURES:-dynamic-policy}" --test postgres -- --ignored --exact postgres_single_checks_match_row_scope
+fi

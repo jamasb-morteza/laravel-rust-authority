@@ -18,3 +18,4 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql redis-server
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
       - run: scripts/test-distributed.sh
+      - run: scripts/test-references.sh

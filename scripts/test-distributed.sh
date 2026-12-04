@@ -22,4 +22,4 @@ done
 [[ "$ready" == yes ]] || { echo "Disposable Redis failed to start" >&2; exit 1; }
 export AUTHORITY_TEST_REDIS_URL="redis://:$password@127.0.0.1:$port"
 export AUTHORITY_TEST_FEATURES="dynamic-policy,distributed-cache,postgres-rls"
-scripts/test-postgres.sh
+scripts/test-postgres.sh "$@"
