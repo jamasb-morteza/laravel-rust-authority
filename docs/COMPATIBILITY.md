@@ -18,8 +18,12 @@ Before first release breaking API/schema changes are permitted. Current
 initial migrations target fresh databases. The additive seventh, eighth and ninth migrations are tested against the
 populated historical six-migration state with native migrate, including
 idempotent rerun and preserved authorization/audit state.
-Never automatically reset a host database; broader supported-version and
-backup/restore upgrade contracts and registry packaging remain planned.
+Never automatically reset a host database. Local logical and physical
+recovery/planned switchover tests are described in RECOVERY.md and
+QUALIFICATION.md. Stable Rust x PostgreSQL 15–18 and declared minimum
+Rust 1.99.0 x PostgreSQL 18 matrix jobs are configured, but local registry
+403 and toolchain-download timeout prevent claiming untested versions.
+Registry packaging remains gated.
 
 
 Runtime text policy support is opt-in via Cargo dynamic-policy. Without

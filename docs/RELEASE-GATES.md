@@ -172,3 +172,29 @@ The second optimized build attempt (four jobs, 600-second wall-clock
 budget) timed out compiling the PostgreSQL integration test before
 measurement; temporary build artifacts removed. Execute the optimized
 workload on a dedicated runner. Production decision remains NO-GO.
+
+
+## Qualification follow-up
+
+The benchmark now has an independent distributed_bench target and
+shared fixture declarations. See QUALIFICATION.md for the compatibility
+matrix and local physical WAL/PITR/streaming switchover results.
+The physical fixture validates actual restored authorization facts
+and eight sequence allocation floors; strict data+sequence marker
+mismatch on physical replay requires operational review and must not
+be bypassed with the separate data-only diagnostic. Multi-host
+failover/fencing, external independent security/legal review, and
+untested version combinations remain hard gates. The 1.99.0 download
+timed out and local PostgreSQL 15 image pull was denied with 403.
+
+
+The later dedicated release benchmark completed (default optimized
+profile, cold compile 8m 00s, actual workload 12.858s, all correctness/
+fault assertions passed). See DISTRIBUTED-BENCHMARK.md for raw
+throughput/percentiles. This closes the missing local optimized
+baseline only; representative load/long soak and true multi-host
+validation remain open. The complete local validate-release.sh
+run passed including logical and physical recovery, all five
+reference apps, 100000 libFuzzer executions and exact OSV/archive
+checks (407 versions, zero advisory matches). Publication remains
+NO-GO pending manual release gates.

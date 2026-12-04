@@ -89,3 +89,23 @@ and denial of replay. A negative fixture deliberately demonstrates that
 the older snapshot alone would resurrect previously valid security state.
 No production database, network failover, physical/PITR recovery or
 automatic promotion was tested. All fixture data is removed on exit.
+
+
+## Physical PITR and planned standby switchover
+
+Run scripts/test-physical-recovery.sh for the disposable native WAL
+archiving/base-backup/standby promotion and named-point PITR fixture.
+See QUALIFICATION.md. On PostgreSQL 18.7 the final restored data and
+security state matched, and all eight relevant sequence allocation
+floors were nondecreasing, but the strict full fingerprint differed
+because physical WAL replay preallocated sequence values. Do not
+reset sequences to force equality. The separate capture-data /
+verify-data modes emit a different diagnostic marker format and
+compare rows only; they cannot satisfy the strict verify command.
+The fixture's additional sequence floor comparison is evidence for
+this local test, not a general production admission policy. Review
+sequence configuration, non-regression, ownership and actual domain
+state with the authenticated current marker and timeline evidence.
+A real multi-host partition/fencing topology, physical restore
+operational admission and external identity/cache reconciliation remain
+operator responsibilities.

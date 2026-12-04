@@ -21,6 +21,7 @@ for test in workers::native_revision_worker metrics::authorization_observability
     scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact "$test"
 done
 scripts/test-backup-restore.sh
+scripts/test-physical-recovery.sh
 scripts/test-references.sh
 scripts/bench-distributed.py
 scripts/fuzz-manifest.sh

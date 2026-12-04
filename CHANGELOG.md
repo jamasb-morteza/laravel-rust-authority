@@ -2,6 +2,14 @@
 
 ## Unreleased — 0.1.0
 
+- Separate optimized distributed benchmark test target with shared
+  disposable fixture contracts.
+- Local native PostgreSQL physical base backup, WAL/PITR and planned
+  streaming standby switchover validation; explicit data-only recovery
+  diagnostic remains distinct from strict admission fingerprint.
+- Configured PostgreSQL/Rust compatibility matrix and independent
+  qualification review packet. Unverified combinations remain pending.
+
 - Protected exact-role administrative capability provisioning using
   independent durable approvals and shared native RBAC eligibility/executor.
 - Offline independent recovery data/sequence checkpoint and real

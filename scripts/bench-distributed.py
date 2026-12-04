@@ -33,7 +33,7 @@ def port():
 
 def compile_test():
     command = ["cargo", "test", "--locked", "-p", "authority-laravel",
-               "--features", FEATURES, "--test", "postgres", "--no-run",
+               "--features", FEATURES, "--test", "distributed_bench", "--no-run",
                "--message-format=json"]
     profile = os.environ.get("AUTHORITY_BENCH_PROFILE", "test")
     if profile not in ("test", "release"):
@@ -41,6 +41,7 @@ def compile_test():
     if profile == "release":
         command.append("--release")
     print(f"BENCH_PROFILE,{profile}", flush=True)
+    started = time.monotonic()
     p = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True)
     executable = None
     for line in p.stdout:
@@ -50,10 +51,11 @@ def compile_test():
             continue
         if event.get("reason") == "compiler-message":
             print(event["message"].get("rendered") or "", end="", flush=True)
-        if event.get("reason") == "compiler-artifact" and event.get("target", {}).get("name") == "postgres":
+        if event.get("reason") == "compiler-artifact" and event.get("target", {}).get("name") == "distributed_bench":
             executable = event.get("executable") or executable
     if p.wait() != 0 or not executable:
         raise RuntimeError("Benchmark compilation failed")
+    print(f"BENCH_COMPILE_SECONDS,{time.monotonic()-started:.3f}", flush=True)
     return executable
 
 

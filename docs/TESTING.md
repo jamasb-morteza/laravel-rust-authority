@@ -392,3 +392,15 @@ against a disposable PostgreSQL cluster, demonstrating stale resurrection,
 same-revision read terminal-state mismatch, current checkpoint match,
 restored deny/lifecycle/approval/audit/consumer state. Both are included
 in automated validation and CI. See RECOVERY.md.
+
+
+## Final release qualification
+
+The dedicated distributed_bench target contains the same stress
+workload using common fixture definitions. test-physical-recovery.sh
+tests real local PostgreSQL WAL archive, verified physical base backup,
+two named recovery targets and a planned streaming standby promotion.
+It is included in validate-release.sh and CI; no production DB or
+multi-host service is used. test-postgres-matrix.py runs five native
+security fixtures on isolated official images (no external DB URLs).
+See QUALIFICATION.md for local evidence and unvalidated matrix cells.

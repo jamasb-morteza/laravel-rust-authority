@@ -8,7 +8,8 @@ redis-server/redis-cli compatibility commands):
 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 scripts/bench-distributed.py
 ```
 
-The harness compiles the test before measurement, creates its own
+The harness compiles the independent distributed_bench test binary before
+measurement (not the monolithic postgres integration suite), creates its own
 authenticated disposable PostgreSQL and Redis instances on loopback
 ports, and removes them afterwards. It ignores host database URLs.
 Only fixture services can be stopped/restarted by the fault controller.
@@ -156,3 +157,38 @@ The variation between runs and overlapping latency distributions
 preclude a reliable speedup claim. Use AUTHORITY_BENCH_PROFILE=release
 for an explicitly requested optimized build; no optimized build,
 production-scale data or multi-host/long-soak result was recorded here.
+
+
+## Dedicated release-profile result (2026-12-04)
+
+Actual default optimized Cargo release build completed in 8m 00s
+from a cold disposable target with four Cargo jobs. The independent
+distributed_bench executable then ran the same correctness-checked
+workload in 12.858 seconds on the same local machine, with background
+desktop/development load not controlled. No source production
+authorization changes; no performance regression/improvement claim
+across uncontrolled runs. The disposable optimized target was deleted.
+
+| Workload | Workers | Operations | ops/s | P50 ms | P95 ms | P99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Point query + check | 1 | 128 | 839.109 | 0.872 | 1.959 | 6.904 |
+| Point query + check | 4 | 512 | 2191.852 | 1.245 | 2.627 | 11.156 |
+| Point query + check | 16 | 2048 | 2838.677 | 5.413 | 7.436 | 8.178 |
+| Point query + check | 32 | 4096 | 2020.968 | 13.128 | 28.487 | 32.276 |
+| Batch 64 | 8 | 256 | 1169.933 | 5.342 | 18.909 | 24.274 |
+| Authorized count | 4 | 64 | 69.184 | 48.742 | 70.582 | 79.767 |
+| ReBAC/GBAC point | 8 | 512 | 2865.841 | 2.661 | 3.759 | 4.507 |
+| Manifest without cache | 8 | 1024 | 4795.571 | 1.525 | 2.670 | 3.475 |
+| Manifest warm cache | 8 | 1024 | 4859.076 | 1.499 | 2.521 | 3.307 |
+| Manifest cold keys | 8 | 256 | 3238.063 | 2.272 | 3.615 | 4.108 |
+| Manifest cold wave | 32 | 32 | 1258.953 | 24.397 | 25.155 | 25.225 |
+| Redis outage fallback | 8 | 32 | 76.882 | 103.228 | 105.099 | 105.259 |
+
+Pool exhaustion failed closed at 3001.851 ms (configured 3-second
+acquire timeout). Concurrent revocation: 16 readers, 256 post-commit
+assertions passed, observed commit 3.449 ms. Eight outbox workers
+delivered all 146 revisions in 0.081 s. PostgreSQL and Redis outage
+and restart, explicit Deny and stale-scope checks passed. Sampled
+client peak summed RSS 31.14 MiB, PostgreSQL 201.06 MiB, Redis 14.54 MiB.
+These are closed-loop synthetic results, not production SLOs,
+long soak, or cross-host RTT measurements.

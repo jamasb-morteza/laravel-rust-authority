@@ -740,3 +740,32 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   compiling the integration test before workload execution. Temporary
   target removed; test-profile stress passed. Optimized and multi-host
   validation remain open.
+
+
+## Final release qualification (2026-12-04)
+
+- Split stress into independent distributed_bench test binary; shared
+  disposable fixture model/identity contracts, no workload changes.
+- Added explicit Rust/PostgreSQL CI compatibility matrix: stable x
+  PG15/16/17/18 and Rust 1.99.0 x PG18, selected native fixtures.
+  Local PG15 pull blocked (403), Rust 1.99.0 download timeout; no new
+  version support claim or hosted CI run.
+- Real local physical base backup verified, WAL archive and two named
+  PITR points, streaming standby caught up before fenced old primary
+  stop and promotion. Current rows/security state match, all eight
+  sequence floors nondecreasing. Exact fingerprint mismatch due to
+  WAL sequence reservation remains strict gate; diagnostic row-only
+  marker is not admission. Multi-host failover and fencing not tested.
+- Review packet and evidence in QUALIFICATION.md and RECOVERY.md.
+  Independent review/legal/provenance/host production admission and
+  registry publication remain blocked.
+
+
+- Dedicated default release-profile benchmark completed: cold build
+  8m 00s, workload 12.858s, all fault/correctness assertions passed.
+  Full local automated pre-release validation passed, including
+  physical PITR, 100000 fuzz executions and OSV/archives. No new
+  production authorization feature or release publication. Remaining
+  qualification is independent external review, version matrix,
+  representative long-soak and actual multi-host fencing, legal and
+  release-owner approval.
