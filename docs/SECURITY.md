@@ -253,3 +253,10 @@ do not establish actor eligibility, bypass the existing verification
 transaction or confer mutation rights. Native test assertions
 propagate infrastructure errors and never fabricate authorization.
 See DEVELOPER-EXPERIENCE.md.
+
+GuardedOperator is the explicit request-facing diagnostic service seam.
+It requires distinct configured row policies, validates the entire exact
+request scope and independent approval where required, and commits the
+operator audit before returning reports. Host verification of exact
+approval evidence and real-person independence remains mandatory. Raw
+inspection and audit readers remain trusted-only. See GUARDED-OPERATORS.md.

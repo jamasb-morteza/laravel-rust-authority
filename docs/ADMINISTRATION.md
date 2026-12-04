@@ -178,3 +178,11 @@ record-specific targets are locked before final authorization, and
 direct self/held-role/self-grant edits rejected. Host indirect escalation,
 approval and attenuation checks still required. See
 DYNAMIC-PERMISSION-RETENTION.md.
+
+## Guarded diagnostic operator workflows
+
+Use GuardedOperator for separately authorized inspection, simulation and
+impact, with independent approval and a durable read audit. The existing
+role assignment and fact change mutation interfaces remain separate; this
+does not add protected publication or package-owned approval tickets.
+See GUARDED-OPERATORS.md.

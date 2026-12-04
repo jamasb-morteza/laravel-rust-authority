@@ -8442,3 +8442,6 @@ mod workers;
 
 #[path = "metrics/mod.rs"]
 mod metrics;
+
+#[path = "operator/mod.rs"]
+mod operator;

@@ -2,6 +2,11 @@
 
 ## Unreleased — 0.1.0
 
+- Guarded static/dynamic inspection, simulation and summary impact with
+  independently configured row policies, independent approvals for
+  candidate evaluation, native transaction fencing and append-only
+  operator audit before disclosure.
+
 - Opt-in aggregate authorization, native SQL, plan-cache, shared manifest
   cache and revision transaction metrics, with bounded fixed categories,
   cancellation observations and host-owned snapshot export.

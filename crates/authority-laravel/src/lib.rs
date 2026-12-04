@@ -29,6 +29,7 @@ mod lifecycle;
 mod manifest_cache;
 mod metrics;
 mod mutation;
+mod operator;
 mod rbac;
 mod relationships;
 mod revision;
@@ -69,6 +70,10 @@ pub use metrics::{
 pub use mutation::{
     AuthorizedMutationPolicy, AuthorizedUpdate, MutationPatch, MutationPolicy,
     TargetAssignmentPolicy,
+};
+pub use operator::{
+    GuardedOperator, OperatorAction, OperatorAuditEvent, OperatorImpact, OperatorReport,
+    OperatorRequest,
 };
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};

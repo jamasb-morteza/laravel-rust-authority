@@ -35,7 +35,7 @@ release; never reset a host database automatically.
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, production metrics export/aggregation, multi-host failover and larger optimized-build benchmarks |
 | H | Facade, typed DSL, dynamic manifest parser/diagnostics, typed model/resource extensions, optional derives, native opt-in read-only console commands, bounded test assertions and independent consumer | Broader derive declarations, host-specific CLI inspection/compilation/cache/graph workflows, reusable fixture/property helpers |
-| I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints; opt-in native queue/scheduler, aggregate worker metrics and authorization/cache/SQL observability | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, production metrics export/aggregation, optional UI |
+| I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints; opt-in native queue/scheduler, aggregate worker metrics and authorization/cache/SQL observability | Full fact/field provenance, whole-release/fact impact, denial audit/retention, production metrics export/aggregation, optional UI |
 | J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
 | K | Independent locked executable facade consumer with five real backend scenarios: standalone, SaaS/RLS, file metadata, dynamic CRM, distributed | Full deployed HTTP/UI apps, production auth adapters and actual host integrations |
 | L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
@@ -622,5 +622,25 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   cross-process aggregation/retention, latency distributions and
   telemetry performance characterization remain host/release concerns.
   No independent security review or universal SQL instrumentation claimed.
-- Next: guarded/audited operator workflows (AUTH-I01/I03/I05/I06),
-  then AUTH-L security, property/fuzz and release gates.
+- Guarded/audited operator diagnostics implemented in the following slice.
+
+## Guarded operator workflows (2026-12-04)
+
+- AUTH-I01/I03/I05: fixed-action GuardedOperator with separately configured
+  operator and approval row policies, exact bounded IDs, live subject,
+  independent approval for simulation and summary-only impact; static
+  and dynamic same-fact diagnostics through the shared native inspector.
+  Dynamic boundary/object/ability and permission mapping retained.
+- AUTH-I06: root READ COMMITTED boundary/domain row locks and explicit
+  native transaction-bound inspector SELECT. Recheck guards; separate
+  append-only operator audit commits before disclosure, no revision or
+  outbox increment. Explicit authenticated denials omit target identities.
+  Fail closed on audit/commit failure. Dedicated PostgreSQL fixture and CI.
+- Existing protected administrative mutation and role assignment SoD
+  remain separate. Host approval evidence/replay policy and real-person
+  independence, protected publication/role definition and independent
+  fact-change approvals, broader denial audit/retention, full provenance,
+  whole-release impact and optional UI remain open.
+- See GUARDED-OPERATORS.md and ADR 0031. Next: AUTH-L security hardening,
+  property/fuzz and release validation, with independent review as a
+  separate gate.

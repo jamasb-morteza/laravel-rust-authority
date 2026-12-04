@@ -7,7 +7,9 @@ of another principal, and enforce its exact boundary and administrative
 scope. Reports can disclose existence of otherwise denied resources,
 policy structure, visibility constraints and permission facts. Do not
 accept untrusted raw policies, arbitrary principals or resource IDs
-directly from a public route. The package does not mint impersonation
+directly from a public route. Use GuardedOperator for application-facing diagnostic services (see
+GUARDED-OPERATORS.md). The raw interfaces below remain trusted maintenance.
+The package does not mint impersonation
 contexts, bypass current actor verification, or provide a dashboard.
 
 ## Inspect live effective row permission
@@ -159,12 +161,13 @@ rules against existing facts, not reset/remapping/retention effects.
 
 ## Remaining work
 
-Privileged request-facing inspector guard and audited operator workflow,
+GuardedOperator provides a separate privileged diagnostic guard and
+audited operator workflow; see GUARDED-OPERATORS.md. Remaining:
 full fact inventory and per-rule/role/grant/relationship provenance,
 independent field/mutation explanations, proposed fact changes,
 whole-release impact with explicit permission migration/reset,
 historical evaluation, multi-context/ability snapshot reports, large
 population streaming, CLI/UI integration, privacy/stress benchmarks
 and independent security review remain open. Existing audit and
-dynamic parser diagnostics remain separate. No new migration or
-runtime dependency is required by this slice.
+dynamic parser diagnostics remain separate. The original raw inspector slice required no migration; the guarded
+operator workflow adds a separate audit migration, no runtime dependency.

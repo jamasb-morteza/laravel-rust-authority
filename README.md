@@ -309,6 +309,11 @@ baseline, fixture and limitations.
 
 ## Authorization inspector and policy simulation
 
+GuardedOperator adds explicit separate operator/approval policies,
+exact resource scope, transaction-bound diagnostics and durable operator
+audit. Simulation and impact require independent approval; summary-only
+impact omits row reports. See [GUARDED-OPERATORS.md](docs/GUARDED-OPERATORS.md).
+
 Trusted operator APIs inspect_many, simulate and dynamic
 simulate_manifest report actual row decisions, native permission-path
 evidence, denial reason, revision and sampled current/proposed impact.

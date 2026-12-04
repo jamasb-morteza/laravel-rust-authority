@@ -21,6 +21,11 @@ pub use authority_laravel::{
     AuthorityMetrics, DispatchRevisions, MetricEvent, MetricOperation, MetricsSnapshot,
     OperationMetrics, RevisionConsumerStatus, RevisionWorkerMetrics, RevisionWorkers,
 };
+#[cfg(feature = "laravel")]
+pub use authority_laravel::{
+    GuardedOperator, OperatorAction, OperatorAuditEvent, OperatorImpact, OperatorReport,
+    OperatorRequest,
+};
 pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]

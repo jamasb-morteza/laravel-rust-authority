@@ -765,6 +765,37 @@ impl<R: Resource> DynamicPolicy<R> {
         if context.boundary() != self.boundary {
             return Err(abort_with(403, "Dynamic policy boundary mismatch"));
         }
+        let candidate = self.operator_candidate(context, source)?;
+        let rows = crate::inspector::inspect(
+            &self.inner,
+            context,
+            ids,
+            Some(&candidate),
+            Some((self.discriminator, &self.object)),
+        )
+        .await?;
+        Ok(crate::inspector::summarize(rows))
+    }
+
+    pub(crate) fn operator_policy(&self) -> &VersionedPolicy<R> {
+        &self.inner
+    }
+
+    pub(crate) fn operator_scope(&self) -> (AuthorizationBoundary, &'static str, &str) {
+        (self.boundary, self.discriminator, &self.object)
+    }
+
+    pub(crate) fn operator_candidate(
+        &self,
+        context: &AuthorizationContext,
+        source: &str,
+    ) -> laravel::Result<authority_core::Plan<R>>
+    where
+        R: DynamicResource,
+    {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
         let manifest =
             DynamicManifest::parse(source).map_err(|e| abort_with(422, e.to_string()))?;
         if manifest.object_key() != self.object || manifest.discriminator() != self.discriminator {
@@ -789,16 +820,7 @@ impl<R: Resource> DynamicPolicy<R> {
         if ability != self.inner.ability() {
             return Err(abort_with(422, "Candidate changes ability slot"));
         }
-        let candidate = self.inner.bind_candidate(context, rules)?;
-        let rows = crate::inspector::inspect(
-            &self.inner,
-            context,
-            ids,
-            Some(&candidate),
-            Some((self.discriminator, &self.object)),
-        )
-        .await?;
-        Ok(crate::inspector::summarize(rows))
+        self.inner.bind_candidate(context, rules)
     }
 
     /// Search uses logical field names from the current published manifest.

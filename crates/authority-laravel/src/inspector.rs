@@ -157,6 +157,20 @@ pub(crate) async fn inspect<R: Resource>(
 where
     R::Id: db::Decode,
 {
+    inspect_on(policy, context, ids, candidate, object, None).await
+}
+
+pub(crate) async fn inspect_on<R: Resource>(
+    policy: &VersionedPolicy<R>,
+    context: &AuthorizationContext,
+    ids: &[ResourceId<R>],
+    candidate: Option<&Plan<R>>,
+    object: Option<(&'static str, &str)>,
+    transaction: Option<&mut db::AnyTransaction<'_>>,
+) -> laravel::Result<Vec<ImpactRow<R::Id>>>
+where
+    R::Id: db::Decode,
+{
     if ids.is_empty()
         || ids.len() > MAX_IDS
         || ids
@@ -170,10 +184,12 @@ where
     }
     let plan = policy.bind(context)?;
     let boundary = context.boundary();
-    let connection = policy
-        .authority()
-        .connection(boundary)?
-        .outside_transaction();
+    let connection = policy.authority().connection(boundary)?;
+    let connection = if transaction.is_some() {
+        connection
+    } else {
+        connection.outside_transaction()
+    };
     let state = connection
         .table("authority_boundaries")
         .filter(col("boundary_key").eq(boundary.key()))
@@ -213,20 +229,29 @@ where
             "Inspection statement exceeds complexity limit",
         ));
     }
-    let mut statement = connection
-        .query(db::sqlx::AssertSqlSafe(sql.text().to_owned()))
-        .use_write_connection();
-    for binding in sql.bindings() {
-        statement = statement.bind(binding.clone());
-    }
+    let rows = if let Some(tx) = transaction {
+        measure(
+            policy.authority().metrics(),
+            MetricOperation::InspectorSql,
+            crate::mutation::execute_select(tx, &sql),
+        )
+        .await?
+    } else {
+        let mut statement = connection
+            .query(db::sqlx::AssertSqlSafe(sql.text().to_owned()))
+            .use_write_connection();
+        for binding in sql.bindings() {
+            statement = statement.bind(binding.clone());
+        }
+        measure(
+            policy.authority().metrics(),
+            MetricOperation::InspectorSql,
+            statement.select(),
+        )
+        .await?
+    };
     let mut found = HashMap::new();
-    for row in measure(
-        policy.authority().metrics(),
-        MetricOperation::InspectorSql,
-        statement.select(),
-    )
-    .await?
-    {
+    for row in rows {
         let id = row.try_get::<R::Id>(0usize)?;
         let revision = row.try_get::<i64>(1usize)?;
         let current = decode(&row, 2, policy.version(), revision)?;
