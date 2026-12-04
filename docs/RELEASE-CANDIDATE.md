@@ -21,7 +21,7 @@ until all required gates pass and the owner explicitly approves.
 | Hosted CI at qualified candidate SHA | PASS at 0f6f535 | Run 47338775162: 7/7 jobs; repeat after packaging corrections |
 | Rust minimum / PG majors | PASS (selected fixtures) | CI stable x PG15.20/16.16/17.12/18.7; Rust 1.99.0 x PG18.7; 25/25 selected fixtures; broader platform/host validation remains |
 | Independent security review | OPEN | Independent qualified reviewer, reproducible findings, fixes and independent retest |
-| Actual multi-host failover | OPEN | Separate authorized hosts, fenced writer, partition/recovery, no stale allow or replay; representative soak |
+| Actual multi-host failover | OPEN | SSH transport fixture passes locally; reachable matching-version authorized peer required; controlled failover and representative soak remain |
 | Dependency legal/provenance | OPEN | 407 verified archives, 739 collected notice files, 11 unresolved notices; review upstream provenance, license choice/obligations and fresh advisories |
 | Local source package | PASS at baseline | Verified extracted archive build; regenerate against final candidate |
 | Registry assembly / signed release | PARTIAL | Five local staged archives assembled without upload, leaf verification passed; exact final hosted checks, full verification, signed provenance and owner approval remain |
@@ -96,3 +96,5 @@ local registry-assembly checks are added to CI. These packaging-only
 fixes create a new candidate SHA; do not attach the earlier CI success
 to that SHA until it has completed its own checks. No independent
 security/legal or production authorization.
+
+Controlled failover harness and actual local SSH transport results: [MULTI-HOST-FAILOVER.md](MULTI-HOST-FAILOVER.md). The remote peer preflight was blocked; no multi-host qualification or admission is asserted.
