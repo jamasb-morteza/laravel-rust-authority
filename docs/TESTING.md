@@ -368,3 +368,15 @@ syntax. It exercises parser/schema/field/compiler diagnostic and tenant/
 discriminator invariants. It is coverage-guided crash/invariant testing,
 not ASan/UBSan or comprehensive coverage of DB code. Bounded runs and
 preserved failure artifacts under target/authority-fuzz-artifacts.
+
+
+## Final guarded workflows
+
+Migration 000009 links read approvals to the same boundary/revision's
+operator audit and preserves terminal mutation tickets. The dedicated
+workflow fixture covers static and dynamic exact read approval,
+concurrent replay, audit rollback, and all six guarded role-definition
+operations with graph/type/SoD validation. Separate native application
+processes share only the disposable PostgreSQL writer, not caches/pools.
+See FINAL-WORKFLOWS.md. Dependency archive verification and license
+metadata inventory are described in DEPENDENCY-INVENTORY.md.

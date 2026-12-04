@@ -37,6 +37,7 @@ mod relationships;
 mod revision;
 #[cfg(feature = "postgres-rls")]
 mod rls;
+mod role_definition;
 #[cfg(feature = "test-helpers")]
 pub mod testing;
 #[cfg(feature = "postgres-rls")]
@@ -83,6 +84,9 @@ pub use publication::{PublicationAdministration, StaticRelease};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{BoundaryStatus, RevisionStore, VersionedPolicy};
+pub use role_definition::{
+    RoleDefinitionAction, RoleDefinitionAdministration, RoleDefinitionChange, RoleDefinitionResult,
+};
 pub use search::{
     FieldSearch, IntegerSummary, SearchFilter, SearchRequest, SearchSort, SortDirection,
 };

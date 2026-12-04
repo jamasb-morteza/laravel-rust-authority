@@ -158,7 +158,8 @@ async fn guarded_operator_workflows() -> laravel::Result<()> {
         dynamic_workflow(&a,foreign_b,&foreign).await?;
         // Audit storage failure must prevent any report from escaping.
         let current_subject=verified_context(b,principal(b,10_i64)).await?;
-        conn.query("DROP TABLE authority_operator_audit").statement().await?;
+        conn.query("CREATE FUNCTION fail_operator_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$").statement().await?;
+        conn.query("CREATE TRIGGER fail_operator_audit BEFORE INSERT ON authority_operator_audit FOR EACH ROW EXECUTE FUNCTION fail_operator_audit()").statement().await?;
         assert!(inspect.run(&operator,&current_subject,None,&ids,OperatorRequest::Inspect,verify::<File>).await.is_err());
         Ok::<(),laravel::Error>(())
     }).await

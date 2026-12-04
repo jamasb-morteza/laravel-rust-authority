@@ -25,8 +25,10 @@ jobs:
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact release::generated_native_sql_equivalence
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact release::forward_migration_preserves_security_state
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact approvals::durable_administrative_approvals
+      - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact workflows::final_guarded_workflows
       - run: scripts/test-references.sh
       - run: scripts/audit-dependencies.py
+      - run: scripts/check-dependency-archives.py --available
   fuzz:
     runs-on: ubuntu-latest
     steps:

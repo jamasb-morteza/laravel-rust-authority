@@ -75,6 +75,178 @@ impl Command {
             Some(PermissionEffect::Deny) => "deny",
         });
     }
+    pub(crate) fn authentication(&mut self, method: authority_core::AuthenticationMethod) {
+        use authority_core::AuthenticationMethod::*;
+        self.push(match method {
+            Password => "password",
+            Mfa => "mfa",
+            Federated => "federated",
+            Service => "service",
+            Other => "other",
+        });
+    }
+    fn kind(&mut self, kind: authority_core::Kind) {
+        use authority_core::Kind::*;
+        self.push(match kind {
+            Integer => "integer",
+            Boolean => "boolean",
+            Uuid => "uuid",
+            Text => "text",
+        });
+    }
+    fn comparison(&mut self, op: authority_core::Compare) {
+        use authority_core::Compare::*;
+        self.push(match op {
+            Eq => "eq",
+            Ne => "ne",
+            Lt => "lt",
+            Le => "le",
+            Gt => "gt",
+            Ge => "ge",
+        });
+    }
+    fn value(&mut self, v: authority_core::Value) {
+        self.kind(v.kind());
+        use authority_core::Value::*;
+        match v {
+            Integer(v) => self.integer(v),
+            Boolean(v) => self.boolean(v),
+            Uuid(v) => self.push(v.to_string()),
+            Text(v) => self.push(v),
+        }
+    }
+    fn operand(&mut self, op: &authority_core::Operand) {
+        use authority_core::Operand::*;
+        match op {
+            Literal(v) => {
+                self.push("literal");
+                self.value(*v);
+            }
+            TextLiteral(v) => {
+                self.push("text_literal");
+                self.push(v.as_ref());
+            }
+            PrincipalOf(t, k) => {
+                self.push("principal");
+                self.push(t);
+                self.kind(*k);
+            }
+            Tenant => self.push("tenant"),
+            Field(f) => {
+                self.push("field");
+                self.push(f);
+            }
+        }
+    }
+    // Called only after bounded policy validation. Explicit tagged fields
+    // bind the exact structural candidate, independent of Debug formatting.
+    pub(crate) fn expression(&mut self, e: &authority_core::Expr) -> laravel::Result<()> {
+        use authority_core::Expr::*;
+        match e {
+            Constant(v) => {
+                self.push("constant");
+                self.boolean(*v);
+            }
+            AuthenticatedWith(m) => {
+                self.push("auth");
+                self.authentication(*m);
+            }
+            Related(r) => {
+                self.push("related");
+                self.push(r);
+            }
+            RelatedTo {
+                id_field,
+                entity_type_field,
+                entity_type,
+                id_kind,
+                relation,
+            } => {
+                self.push("related_to");
+                self.push(id_field);
+                self.boolean(entity_type_field.is_some());
+                if let Some(f) = entity_type_field {
+                    self.push(f);
+                }
+                self.push(entity_type);
+                self.kind(*id_kind);
+                self.push(relation);
+            }
+            Eq(f, o) => {
+                self.push("eq");
+                self.push(f);
+                self.operand(o);
+            }
+            Compare(f, op, o) => {
+                self.push("compare");
+                self.push(f);
+                self.comparison(*op);
+                self.operand(o);
+            }
+            TypedCompare(f, k, op, o) => {
+                self.push("typed_compare");
+                self.push(f);
+                self.kind(*k);
+                self.comparison(*op);
+                self.operand(o);
+            }
+            In(f, vs) => {
+                self.push("in");
+                self.push(f);
+                self.integer(vs.len() as i64);
+                for v in vs {
+                    self.value(*v);
+                }
+            }
+            MorphPrincipal {
+                entity_type_field,
+                id_field,
+                id_kind,
+            } => {
+                self.push("morph");
+                self.push(entity_type_field);
+                self.push(id_field);
+                self.kind(*id_kind);
+            }
+            IdentityPrincipal {
+                entity_type_field,
+                bigint_id_field,
+                uuid_id_field,
+            } => {
+                self.push("identity_principal");
+                self.push(entity_type_field);
+                self.push(bigint_id_field);
+                self.push(uuid_id_field);
+            }
+            IdentityEquals {
+                entity_type_field,
+                bigint_id_field,
+                uuid_id_field,
+                identity,
+            } => {
+                self.push("identity_equals");
+                self.push(entity_type_field);
+                self.push(bigint_id_field);
+                self.push(uuid_id_field);
+                self.identity(*identity);
+            }
+            All(children) | Any(children) => {
+                self.push(if matches!(e, All(_)) { "all" } else { "any" });
+                self.integer(children.len() as i64);
+                for child in children {
+                    self.expression(child)?;
+                }
+            }
+            Not(child) => {
+                self.push("not");
+                self.expression(child)?;
+            }
+        }
+        if self.0.len() > 2_097_152 {
+            return Err(abort_with(422, "Approval command too large"));
+        }
+        Ok(())
+    }
     pub(crate) fn terms(&mut self, terms: GrantTerms) {
         self.effect(Some(terms.effect));
         for date in [terms.starts_at, terms.expires_at] {
@@ -186,14 +358,72 @@ pub(crate) async fn consume(
     command: &Command,
     revision: i64,
 ) -> laravel::Result<()> {
+    if !consume_exact(
+        tx, authority, version, workflow, requester, approval, command, revision, None,
+    )
+    .await?
+    {
+        return Err(abort_with(403, "Approval unavailable"));
+    }
+    crate::audit::record_approver(tx, requester.boundary(), approval.approver.actor()).await
+}
+
+/// Read consumption links the same revision's committed operator audit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn consume_read(
+    tx: &mut AnyTransaction<'_>,
+    authority: &Authority,
+    version: i64,
+    workflow: &str,
+    requester: &AuthorizationContext,
+    approval: ApprovalUse,
+    command: &Command,
+    revision: i64,
+    audit_id: i64,
+) -> laravel::Result<bool> {
+    consume_exact(
+        tx,
+        authority,
+        version,
+        workflow,
+        requester,
+        approval,
+        command,
+        revision,
+        Some(audit_id),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn consume_exact(
+    tx: &mut AnyTransaction<'_>,
+    authority: &Authority,
+    version: i64,
+    workflow: &str,
+    requester: &AuthorizationContext,
+    approval: ApprovalUse,
+    command: &Command,
+    revision: i64,
+    audit_id: Option<i64>,
+) -> laravel::Result<bool> {
     validate_pair(authority, requester, &approval.approver)?;
     require_live_context(tx, requester).await?;
     require_live_context(tx, &approval.approver).await?;
     let boundary = requester.boundary();
     let key = boundary.key();
-    let prior = revision
-        .checked_sub(1)
-        .ok_or_else(|| abort_with(409, "Approval revision unavailable"))?;
+    let prior = if audit_id.is_some() {
+        revision
+    } else {
+        revision
+            .checked_sub(1)
+            .ok_or_else(|| abort_with(409, "Approval revision unavailable"))?
+    };
+    let consumed_revision = if audit_id.is_some() {
+        None
+    } else {
+        Some(revision)
+    };
     let id = approval.ticket.id();
     let requester_type = requester.actor().entity_type();
     let requester_key = requester.actor().id().key();
@@ -205,17 +435,14 @@ pub(crate) async fn consume(
     if command.0.len() > 2_097_152 {
         return Err(abort_with(422, "Invalid approval command"));
     }
-    let changed=db::query!(tx,"UPDATE authority_approvals SET consumed_revision={revision}
+    let changed=db::query!(tx,"UPDATE authority_approvals SET consumed_revision={consumed_revision}, consumed_operator_id={audit_id}
         WHERE id={id} AND boundary_key={key} AND reviewed_revision={prior} AND policy_version={version}
           AND workflow_key={workflow} AND command_digest=sha256(convert_to({payload},'UTF8'))
           AND requester_type={requester_type} AND requester_key={requester_key} AND requester_generation={requester_generation}
           AND approver_type={approver_type} AND approver_key={approver_key} AND approver_generation={approver_generation}
-          AND consumed_revision IS NULL AND cancelled_at IS NULL AND expires_at>clock_timestamp()
+          AND consumed_revision IS NULL AND consumed_operator_id IS NULL AND cancelled_at IS NULL AND expires_at>clock_timestamp()
           AND clock_timestamp()<to_timestamp({requester_until}) AND clock_timestamp()<to_timestamp({approver_until})").update().await?;
-    if changed != 1 {
-        return Err(abort_with(403, "Approval unavailable"));
-    }
-    crate::audit::record_approver(tx, boundary, approval.approver.actor()).await
+    Ok(changed == 1)
 }
 
 /// Separate configured administrative row policy for approval. The workflow
@@ -326,6 +553,7 @@ pub struct ApprovalRecord {
     pub approved_at: Timestamp,
     pub expires_at: Timestamp,
     pub consumed_revision: Option<i64>,
+    pub consumed_operator_id: Option<i64>,
     pub cancelled_at: Option<Timestamp>,
     pub cancelled_by_type: Option<String>,
     pub cancelled_by_key: Option<String>,
@@ -340,7 +568,7 @@ impl Authority {
         let key = boundary.key();
         let id = ticket.id();
         db::query!(conn,"SELECT id,workflow_key,reviewed_revision,policy_version,requester_type,requester_key,approver_type,approver_key,
-            approved_at,expires_at,consumed_revision,cancelled_at,cancelled_by_type,cancelled_by_key FROM authority_approvals
+            approved_at,expires_at,consumed_revision,consumed_operator_id,cancelled_at,cancelled_by_type,cancelled_by_key FROM authority_approvals
             WHERE boundary_key={key} AND id={id}").use_write_connection().select_one_as::<ApprovalRecord>().await
     }
 
@@ -366,7 +594,7 @@ impl Authority {
             current_revision(tx,b,version).await?;
             require_live_context(tx,ctx).await?;
             let changed=db::query!(tx,"UPDATE authority_approvals SET cancelled_at=clock_timestamp(),cancelled_by_type={kind},cancelled_by_key={actor}
-                WHERE boundary_key={key} AND id={id} AND consumed_revision IS NULL AND cancelled_at IS NULL
+                WHERE boundary_key={key} AND id={id} AND consumed_revision IS NULL AND consumed_operator_id IS NULL AND cancelled_at IS NULL
                 AND ((requester_type={kind} AND requester_key={actor}) OR (approver_type={kind} AND approver_key={actor}))").update().await?;
             if changed!=1 {return Err(abort_with(403,"Approval unavailable"));}
             Ok(())

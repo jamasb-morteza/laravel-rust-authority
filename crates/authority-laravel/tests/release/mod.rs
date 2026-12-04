@@ -20,6 +20,7 @@ async fn forward_migration_preserves_security_state() -> laravel::Result<()> {
             .filter(|(name, _)| {
                 !name.contains("000007_create_authority_operator_audit")
                     && !name.contains("000008_create_authority_approvals")
+                    && !name.contains("000009_extend_authority_read_approvals")
             })
             .map(|(_, m)| *m)
             .collect(),
@@ -81,7 +82,7 @@ async fn forward_migration_preserves_security_state() -> laravel::Result<()> {
     app.scope(async || {
         let conn = db::default_connection()?;
         let a = Authority::current().await?;
-        assert_eq!(conn.table("migrations").count().await?, 8);
+        assert_eq!(conn.table("migrations").count().await?, 9);
         assert_eq!(a.revisions().status(b).await?.revision, revision);
         let after = a.audit().events_after(b, -1, 500).await?;
         assert_eq!(

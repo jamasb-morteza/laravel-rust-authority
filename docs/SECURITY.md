@@ -272,5 +272,7 @@ Intervening revision invalidates every prior ticket. Failed mutations
 roll consumption back; terminal state cannot be rewritten by ordinary
 SQL. Host verifies real-person independence, exact scope and deployed
 static artifact identity. Raw privileged maintenance and database owner
-remain trusted. Diagnostic-read operator approval still uses host evidence.
-See APPROVALS.md; independent security review remains a release gate.
+remain trusted. Durable diagnostic-read approvals and protected role definitions
+are available through configured guarded services; see FINAL-WORKFLOWS.md.
+Host evidence remains mandatory. Independent security review remains a
+release gate.

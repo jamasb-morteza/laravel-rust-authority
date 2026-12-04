@@ -8451,3 +8451,6 @@ mod release;
 
 #[path = "approvals/mod.rs"]
 mod approvals;
+
+#[path = "workflows/mod.rs"]
+mod workflows;

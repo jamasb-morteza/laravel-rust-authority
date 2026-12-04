@@ -25,6 +25,7 @@ tar -xzf "$tmp/$file" -C "$tmp"
     test -f LICENSE
     test -f Cargo.lock
     test -f crates/authority-laravel/database/migrations/2026_12_04_000008_create_authority_approvals.rs
+    test -f crates/authority-laravel/database/migrations/2026_12_04_000009_extend_authority_read_approvals.rs
     test -f fuzz/Cargo.lock
     test -f docs/RELEASE-GATES.md
     # Compile from the extracted archive, reusing dependency builds.

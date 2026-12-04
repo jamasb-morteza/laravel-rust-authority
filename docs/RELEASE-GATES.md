@@ -44,10 +44,10 @@ recorded baseline uses the test profile; no production SLO is asserted.
 | L06 fuzz | Deterministic mutation campaign plus real LLVM libFuzzer coverage-guided parser/schema/compiler testing | Longer/multi-target campaigns, sanitizers and corpus minimization |
 | L07 stress | Bounded local mixed concurrent workload, revocation, contention, pool/Redis/PG outages | Extended soak, graph/tenant scale, multi-host and restore fencing |
 | L08 benchmark | Repeated test-profile baseline | Optimized representative workloads, independent trials and SLOs |
-| L09 dependency | Public registry source/checksum inventory, OSV matching of both lockfiles; Linux metadata license/MSRV inventory | Full license/notice review, provenance, all platform/feature graph and fresh advisory scan at release |
+| L09 dependency | Public registry source/checksum inventory, OSV matching of three lockfiles; all 407 archive checksums and license metadata/notice paths | Full license/notice review, provenance, all platform/feature graph and fresh advisory scan at release |
 | L10 security | Internal threat-model/readiness review and negative regressions | Independent external reviewer and disposition of findings |
 | L11 docs | Current API, threat model, validation and known limitations documented | Independent review of operator/host integration docs |
-| L12 upgrade | Six-migration historical state -> eighth with native runner; repeat no-op and authorization state preserved | Full supported PostgreSQL/toolchain matrix, backup/restore and first stable schema migration policy |
+| L12 upgrade | Six-migration historical state -> ninth with native runner; repeat no-op and authorization state preserved | Full supported PostgreSQL/toolchain matrix, backup/restore and first stable schema migration policy |
 | L13 release | Source consumer and reference integrations, versioned package metadata, file inventory and verified local source bundle | Explicit publication approval, versioned registry packaging, independent review, signed release provenance and release gates |
 
 L04 and L06 are partial, not claims of complete property/fuzz coverage.
@@ -106,9 +106,9 @@ https://rustsec.org/.
    provenance, incident reporting and distribution/rollback strategy.
 
 Do not label the package production-ready simply because the automated
-script passes. Open diagnostic read approval lifecycle, protected role-definition
-administration, retention and broader authorization scope work remains
-in ROADMAP.
+script passes. Durable diagnostic reads and protected role definitions are implemented.
+Open administrative capability provisioning, retention and broader
+authorization scope work remains in ROADMAP.
 
 
 ## Source packaging
@@ -129,3 +129,24 @@ a registry release or a binary distribution. Actual full workspace
 cargo package assembly could not resolve unpublished internal crates
 with publish=false; ordered registry publication/verification and
 license/provenance review require explicit release approval.
+
+
+## Exact archive verification
+
+See DEPENDENCY-INVENTORY.md. All 407 locked public registry archives
+were present and SHA-256 verified. CI checks available archives; the
+strict archive gate requires all platform archives. Legal notice
+review, upstream provenance, yanked/maintenance warnings and fresh
+advisory screening remain mandatory for registry release. Cross-process
+approval tests do not establish true multi-host failover.
+
+
+## Final workflow validation
+
+Guarded durable read/role definition checks include a cross-process
+single-use assertion against an isolated writer. The release-profile
+attempt used two Cargo jobs and a disposable build directory; compilation
+exceeded a 300-second timeout (exit 124), before benchmark execution.
+Temporary build artifacts were removed. The optimized benchmark remains
+unmeasured; execute on a suitably provisioned dedicated runner. A real
+multi-host topology and independent security/legal review remain open.

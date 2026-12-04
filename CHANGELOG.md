@@ -2,6 +2,12 @@
 
 ## Unreleased — 0.1.0
 
+- Durable exact-command diagnostic approval consumption linked to
+  operator audit without a revision bump, and protected role-definition
+  administration using shared RBAC graph executors.
+- Locked crate archive SHA-256 verification and embedded license/notice
+  inventory. No independent license or security clearance claimed.
+
 - Durable revision-bound approval tickets for configured role, static and
   dynamic fact administration, and protected static/dynamic publication.
   Exact command digest, independent approval scope, cancellation and

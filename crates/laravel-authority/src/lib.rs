@@ -28,6 +28,10 @@ pub use authority_laravel::{
 };
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{PublicationAdministration, StaticRelease};
+#[cfg(feature = "laravel")]
+pub use authority_laravel::{
+    RoleDefinitionAction, RoleDefinitionAdministration, RoleDefinitionChange, RoleDefinitionResult,
+};
 pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]

@@ -695,3 +695,23 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   production host integration, independent security review, full supply-chain/
   license and supported-version review, optimized/long-soak/multi-host
   validation and coordinated public registry release.
+
+
+## Final authorization workflows (2026-12-04)
+
+- Durable read approvals for Inspect/Simulate/Impact, including dynamic
+  manifests. Exact subject/IDs/candidate binding, append-only audit linked
+  consumption, no revision increment, atomic disclosure after commit.
+  Migration 000009. Configured durable workflows deny ticketless run().
+- Protected role creation/deletion, type restrictions, inheritance and
+  exclusions through RoleDefinitionAdministration and the existing shared
+  RBAC executors. Independent approval, exact-command ticket, conservative
+  held-role exclusion, existing graph/SoD constraints and rollback.
+- Archive/license inventory: all 407 unique registry archives hashed
+  against all three lockfiles; embedded metadata and notice names recorded.
+  Independent legal/notice/provenance and yanked/maintenance review remains.
+- See FINAL-WORKFLOWS.md, DEPENDENCY-INVENTORY.md and ADR 0033.
+  Independent cross-process ticket test passed. Optimized profile build
+  timed out at 300 seconds before measurements; temporary target removed.
+  Actual multi-host network/failover, optimized workload evidence,
+  independent security review and publication remain release gates.

@@ -38,7 +38,7 @@ struct RoleRow {
     role_key: String,
 }
 
-fn valid_role_key(value: &str) -> bool {
+pub(crate) fn valid_role_key(value: &str) -> bool {
     if value.is_empty() || value.len() > 63 {
         return false;
     }
@@ -278,45 +278,19 @@ impl<R: Resource> RbacStore<R> {
         role_key: &str,
         types: Option<&[&str]>,
     ) -> laravel::Result<RoleId> {
-        let unrestricted = types.is_none();
         if !valid_role_key(role_key) {
             return Err(abort_with(422, "Invalid role key"));
         }
         let boundary_key = tenant.key();
         let role_key = role_key.to_owned();
-        self.authority.revisions().mutate_recorded(tenant, crate::audit::AuditMeta::maintenance("role_created"), async |tx| {
-            let row = db::query!(
-                tx,
-                "INSERT INTO authority_roles (boundary_key, role_key, unrestricted)
-                 VALUES ({boundary_key}, {role_key}, {unrestricted})
-                 RETURNING id, role_key"
+        self.authority
+            .revisions()
+            .mutate_recorded(
+                tenant,
+                crate::audit::AuditMeta::maintenance("role_created"),
+                async |tx| create_role_on(tx, boundary_key, role_key, types).await,
             )
-            .insert_returning_as::<RoleRow>()
-            .await?
-            .ok_or_else(|| abort_with(500, "Role insert returned no ID"))?;
-            let role_id = row.id;
-            if let Some(types)=types {
-                for entity_type in types {
-                    let entity_type=*entity_type;
-                    let added=db::query!(tx, "INSERT INTO authority_role_entity_types (boundary_key,role_id,entity_type)
-                        SELECT {boundary_key},{role_id},{entity_type}
-                        WHERE EXISTS (SELECT 1 FROM authority_entity_types WHERE boundary_key={boundary_key}
-                           AND entity_type={entity_type} AND principal)
-                        RETURNING role_id").scalar::<i64>().await?;
-                    if added != Some(role_id) { return Err(abort_with(422,"Role type is not an eligible principal")); }
-                }
-            }
-            db::query!(
-                tx,
-                "INSERT INTO authority_role_closure
-                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-                 VALUES ({boundary_key}, {role_id}, {role_id}, 0, 0)"
-            )
-            .insert()
-            .await?;
-            Ok(RoleId(role_id))
-        })
-        .await
+            .await
     }
 
     /// Read one role from the authoritative writer, scoped to the tenant.
@@ -349,23 +323,12 @@ impl<R: Resource> RbacStore<R> {
         role: RoleId,
     ) -> laravel::Result<()> {
         let boundary_key = tenant.key();
-        let role_id = role.get();
         self.authority
             .revisions()
             .mutate_recorded(
                 tenant,
                 crate::audit::AuditMeta::maintenance("role_deleted"),
-                async |tx| {
-                    require_role(tx, &boundary_key, role).await?;
-                    db::query!(
-                tx,
-                "DELETE FROM authority_roles WHERE boundary_key = {boundary_key} AND id = {role_id}"
-            )
-            .statement()
-            .await?;
-                    rebuild_role_closure(tx, &boundary_key).await?;
-                    Ok(())
-                },
+                async |tx| delete_role_on(tx, boundary_key, role).await,
             )
             .await
     }
@@ -386,111 +349,12 @@ impl<R: Resource> RbacStore<R> {
             return Err(abort_with(422, "A role cannot inherit itself"));
         }
         let boundary_key = tenant.key();
-        let role_id = role.get();
-        let inherited_role_id = inherited_role.get();
         self.authority
             .revisions()
             .mutate_recorded(
                 tenant,
                 crate::audit::AuditMeta::maintenance("role_inherited"),
-                async |tx| {
-                    require_role(tx, &boundary_key, role).await?;
-                    require_role(tx, &boundary_key, inherited_role).await?;
-
-                    let compatible = db::query!(
-                        tx,
-                        "SELECT EXISTS (
-                SELECT 1 FROM authority_roles parent CROSS JOIN authority_roles child
-                WHERE parent.boundary_key={boundary_key} AND child.boundary_key={boundary_key}
-                  AND parent.id={role_id} AND child.id={inherited_role_id}
-                  AND (child.unrestricted OR (NOT parent.unrestricted AND NOT EXISTS (
-                     SELECT 1 FROM authority_role_entity_types p
-                     WHERE p.boundary_key={boundary_key} AND p.role_id={role_id}
-                     AND NOT EXISTS (SELECT 1 FROM authority_role_entity_types c
-                       WHERE c.boundary_key={boundary_key} AND c.role_id={inherited_role_id}
-                         AND c.entity_type=p.entity_type)
-                  ))) )"
-                    )
-                    .scalar::<bool>()
-                    .await?;
-                    if compatible != Some(true) {
-                        return Err(abort_with(
-                            422,
-                            "Inherited role restricts eligible entity types",
-                        ));
-                    }
-
-                    let would_cycle = db::query!(
-                        tx,
-                        "SELECT EXISTS (
-                    SELECT 1 FROM authority_role_closure
-                    WHERE boundary_key = {boundary_key}
-                      AND ancestor_role_id = {inherited_role_id}
-                      AND descendant_role_id = {role_id}
-                )"
-                    )
-                    .scalar::<bool>()
-                    .await?
-                    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-                    if would_cycle {
-                        return Err(abort_with(409, "Role inheritance would create a cycle"));
-                    }
-
-                    let exceeds_depth = db::query!(
-                        tx,
-                        "SELECT COALESCE(MAX(
-                    ancestors.max_depth::INTEGER + 1 + descendants.max_depth::INTEGER
-                 ), 0) > {MAX_ROLE_HIERARCHY_DEPTH}
-                 FROM authority_role_closure ancestors
-                 CROSS JOIN authority_role_closure descendants
-                 WHERE ancestors.boundary_key = {boundary_key}
-                   AND ancestors.descendant_role_id = {role_id}
-                   AND descendants.boundary_key = {boundary_key}
-                   AND descendants.ancestor_role_id = {inherited_role_id}"
-                    )
-                    .scalar::<bool>()
-                    .await?
-                    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
-                    if exceeds_depth {
-                        return Err(abort_with(
-                            422,
-                            "Role hierarchy exceeds maximum depth of 16",
-                        ));
-                    }
-
-                    db::query!(
-                        tx,
-                        "INSERT INTO authority_role_inheritance
-                    (boundary_key, role_id, inherited_role_id)
-                 VALUES ({boundary_key}, {role_id}, {inherited_role_id})
-                 ON CONFLICT DO NOTHING"
-                    )
-                    .insert()
-                    .await?;
-
-                    db::query!(
-                        tx,
-                        "INSERT INTO authority_role_closure
-                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
-                 SELECT {boundary_key}, ancestors.ancestor_role_id,
-                        descendants.descendant_role_id,
-                        (ancestors.min_depth + 1 + descendants.min_depth)::SMALLINT,
-                        (ancestors.max_depth + 1 + descendants.max_depth)::SMALLINT
-                 FROM authority_role_closure ancestors
-                 CROSS JOIN authority_role_closure descendants
-                 WHERE ancestors.boundary_key = {boundary_key}
-                   AND ancestors.descendant_role_id = {role_id}
-                   AND descendants.boundary_key = {boundary_key}
-                   AND descendants.ancestor_role_id = {inherited_role_id}
-                 ON CONFLICT (boundary_key, ancestor_role_id, descendant_role_id)
-                 DO UPDATE SET
-                    min_depth = LEAST(authority_role_closure.min_depth, EXCLUDED.min_depth),
-                    max_depth = GREATEST(authority_role_closure.max_depth, EXCLUDED.max_depth)"
-                    )
-                    .insert()
-                    .await?;
-                    check_all_role_conflicts(tx, &boundary_key).await
-                },
+                async |tx| inherit_role_on(tx, boundary_key, role, inherited_role).await,
             )
             .await
     }
@@ -504,28 +368,12 @@ impl<R: Resource> RbacStore<R> {
         inherited_role: RoleId,
     ) -> laravel::Result<()> {
         let boundary_key = tenant.key();
-        let role_id = role.get();
-        let inherited_role_id = inherited_role.get();
         self.authority
             .revisions()
             .mutate_recorded(
                 tenant,
                 crate::audit::AuditMeta::maintenance("role_inheritance_revoked"),
-                async |tx| {
-                    require_role(tx, &boundary_key, role).await?;
-                    require_role(tx, &boundary_key, inherited_role).await?;
-                    db::query!(
-                        tx,
-                        "DELETE FROM authority_role_inheritance
-                 WHERE boundary_key = {boundary_key}
-                   AND role_id = {role_id}
-                   AND inherited_role_id = {inherited_role_id}"
-                    )
-                    .statement()
-                    .await?;
-                    rebuild_role_closure(tx, &boundary_key).await?;
-                    Ok(())
-                },
+                async |tx| revoke_inheritance_on(tx, boundary_key, role, inherited_role).await,
             )
             .await
     }
@@ -631,15 +479,15 @@ impl<R: Resource> RbacStore<R> {
         left: RoleId,
         right: RoleId,
     ) -> laravel::Result<()> {
-        let (first, second) = ordered_pair(left, right)?;
         let key = boundary.key();
-        self.authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::maintenance("role_excluded"), async |tx| {
-            require_role(tx,&key,left).await?;
-            require_role(tx,&key,right).await?;
-            db::query!(tx,"INSERT INTO authority_role_conflicts (boundary_key,first_role_id,second_role_id)
-                VALUES ({key},{first},{second}) ON CONFLICT DO NOTHING").insert().await?;
-            check_all_role_conflicts(tx,&key).await
-        }).await
+        self.authority
+            .revisions()
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_excluded"),
+                async |tx| exclude_roles_on(tx, key, left, right).await,
+            )
+            .await
     }
 
     /// Remove an exclusion pair through trusted configuration.
@@ -649,25 +497,13 @@ impl<R: Resource> RbacStore<R> {
         left: RoleId,
         right: RoleId,
     ) -> laravel::Result<()> {
-        let (first, second) = ordered_pair(left, right)?;
         let key = boundary.key();
         self.authority
             .revisions()
             .mutate_recorded(
                 boundary,
                 crate::audit::AuditMeta::maintenance("role_exclusion_removed"),
-                async |tx| {
-                    require_role(tx, &key, left).await?;
-                    require_role(tx, &key, right).await?;
-                    db::query!(
-                        tx,
-                        "DELETE FROM authority_role_conflicts
-                WHERE boundary_key={key} AND first_role_id={first} AND second_role_id={second}"
-                    )
-                    .statement()
-                    .await?;
-                    Ok(())
-                },
+                async |tx| remove_exclusion_on(tx, key, left, right).await,
             )
             .await
     }
@@ -963,5 +799,248 @@ pub(crate) async fn change_direct_permission<R: Resource>(
         .statement()
         .await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn create_role_on(
+    tx: &mut AnyTransaction<'_>,
+    boundary_key: String,
+    role_key: String,
+    types: Option<&[&str]>,
+) -> laravel::Result<RoleId> {
+    let unrestricted = types.is_none();
+    if !valid_role_key(&role_key)
+        || types.is_some_and(|t| {
+            t.is_empty()
+                || t.len() > 256
+                || t.iter().collect::<std::collections::BTreeSet<_>>().len() != t.len()
+        })
+    {
+        return Err(abort_with(422, "Invalid role definition"));
+    }
+
+    let row = db::query!(
+        tx,
+        "INSERT INTO authority_roles (boundary_key, role_key, unrestricted)
+                 VALUES ({boundary_key}, {role_key}, {unrestricted})
+                 RETURNING id, role_key"
+    )
+    .insert_returning_as::<RoleRow>()
+    .await?
+    .ok_or_else(|| abort_with(500, "Role insert returned no ID"))?;
+    let role_id = row.id;
+    if let Some(types) = types {
+        for entity_type in types {
+            let entity_type = *entity_type;
+            let added=db::query!(tx, "INSERT INTO authority_role_entity_types (boundary_key,role_id,entity_type)
+                        SELECT {boundary_key},{role_id},{entity_type}
+                        WHERE EXISTS (SELECT 1 FROM authority_entity_types WHERE boundary_key={boundary_key}
+                           AND entity_type={entity_type} AND principal)
+                        RETURNING role_id").scalar::<i64>().await?;
+            if added != Some(role_id) {
+                return Err(abort_with(422, "Role type is not an eligible principal"));
+            }
+        }
+    }
+    db::query!(
+        tx,
+        "INSERT INTO authority_role_closure
+                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 VALUES ({boundary_key}, {role_id}, {role_id}, 0, 0)"
+    )
+    .insert()
+    .await?;
+    Ok(RoleId(role_id))
+}
+
+pub(crate) async fn delete_role_on(
+    tx: &mut AnyTransaction<'_>,
+    boundary_key: String,
+    role: RoleId,
+) -> laravel::Result<()> {
+    let role_id = role.get();
+
+    require_role(tx, &boundary_key, role).await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_roles WHERE boundary_key = {boundary_key} AND id = {role_id}"
+    )
+    .statement()
+    .await?;
+    rebuild_role_closure(tx, &boundary_key).await?;
+    Ok(())
+}
+
+pub(crate) async fn inherit_role_on(
+    tx: &mut AnyTransaction<'_>,
+    boundary_key: String,
+    role: RoleId,
+    inherited_role: RoleId,
+) -> laravel::Result<()> {
+    if role == inherited_role {
+        return Err(abort_with(422, "A role cannot inherit itself"));
+    }
+    let role_id = role.get();
+    let inherited_role_id = inherited_role.get();
+
+    require_role(tx, &boundary_key, role).await?;
+    require_role(tx, &boundary_key, inherited_role).await?;
+
+    let compatible = db::query!(
+        tx,
+        "SELECT EXISTS (
+                SELECT 1 FROM authority_roles parent CROSS JOIN authority_roles child
+                WHERE parent.boundary_key={boundary_key} AND child.boundary_key={boundary_key}
+                  AND parent.id={role_id} AND child.id={inherited_role_id}
+                  AND (child.unrestricted OR (NOT parent.unrestricted AND NOT EXISTS (
+                     SELECT 1 FROM authority_role_entity_types p
+                     WHERE p.boundary_key={boundary_key} AND p.role_id={role_id}
+                     AND NOT EXISTS (SELECT 1 FROM authority_role_entity_types c
+                       WHERE c.boundary_key={boundary_key} AND c.role_id={inherited_role_id}
+                         AND c.entity_type=p.entity_type)
+                  ))) )"
+    )
+    .scalar::<bool>()
+    .await?;
+    if compatible != Some(true) {
+        return Err(abort_with(
+            422,
+            "Inherited role restricts eligible entity types",
+        ));
+    }
+
+    let would_cycle = db::query!(
+        tx,
+        "SELECT EXISTS (
+                    SELECT 1 FROM authority_role_closure
+                    WHERE boundary_key = {boundary_key}
+                      AND ancestor_role_id = {inherited_role_id}
+                      AND descendant_role_id = {role_id}
+                )"
+    )
+    .scalar::<bool>()
+    .await?
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+    if would_cycle {
+        return Err(abort_with(409, "Role inheritance would create a cycle"));
+    }
+
+    let exceeds_depth = db::query!(
+        tx,
+        "SELECT COALESCE(MAX(
+                    ancestors.max_depth::INTEGER + 1 + descendants.max_depth::INTEGER
+                 ), 0) > {MAX_ROLE_HIERARCHY_DEPTH}
+                 FROM authority_role_closure ancestors
+                 CROSS JOIN authority_role_closure descendants
+                 WHERE ancestors.boundary_key = {boundary_key}
+                   AND ancestors.descendant_role_id = {role_id}
+                   AND descendants.boundary_key = {boundary_key}
+                   AND descendants.ancestor_role_id = {inherited_role_id}"
+    )
+    .scalar::<bool>()
+    .await?
+    .ok_or_else(|| abort_with(503, "Graph validation state unavailable"))?;
+    if exceeds_depth {
+        return Err(abort_with(
+            422,
+            "Role hierarchy exceeds maximum depth of 16",
+        ));
+    }
+
+    db::query!(
+        tx,
+        "INSERT INTO authority_role_inheritance
+                    (boundary_key, role_id, inherited_role_id)
+                 VALUES ({boundary_key}, {role_id}, {inherited_role_id})
+                 ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+
+    db::query!(
+        tx,
+        "INSERT INTO authority_role_closure
+                    (boundary_key, ancestor_role_id, descendant_role_id, min_depth, max_depth)
+                 SELECT {boundary_key}, ancestors.ancestor_role_id,
+                        descendants.descendant_role_id,
+                        (ancestors.min_depth + 1 + descendants.min_depth)::SMALLINT,
+                        (ancestors.max_depth + 1 + descendants.max_depth)::SMALLINT
+                 FROM authority_role_closure ancestors
+                 CROSS JOIN authority_role_closure descendants
+                 WHERE ancestors.boundary_key = {boundary_key}
+                   AND ancestors.descendant_role_id = {role_id}
+                   AND descendants.boundary_key = {boundary_key}
+                   AND descendants.ancestor_role_id = {inherited_role_id}
+                 ON CONFLICT (boundary_key, ancestor_role_id, descendant_role_id)
+                 DO UPDATE SET
+                    min_depth = LEAST(authority_role_closure.min_depth, EXCLUDED.min_depth),
+                    max_depth = GREATEST(authority_role_closure.max_depth, EXCLUDED.max_depth)"
+    )
+    .insert()
+    .await?;
+    check_all_role_conflicts(tx, &boundary_key).await
+}
+
+pub(crate) async fn revoke_inheritance_on(
+    tx: &mut AnyTransaction<'_>,
+    boundary_key: String,
+    role: RoleId,
+    inherited_role: RoleId,
+) -> laravel::Result<()> {
+    let role_id = role.get();
+    let inherited_role_id = inherited_role.get();
+
+    require_role(tx, &boundary_key, role).await?;
+    require_role(tx, &boundary_key, inherited_role).await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_role_inheritance
+                 WHERE boundary_key = {boundary_key}
+                   AND role_id = {role_id}
+                   AND inherited_role_id = {inherited_role_id}"
+    )
+    .statement()
+    .await?;
+    rebuild_role_closure(tx, &boundary_key).await?;
+    Ok(())
+}
+
+pub(crate) async fn exclude_roles_on(
+    tx: &mut AnyTransaction<'_>,
+    key: String,
+    left: RoleId,
+    right: RoleId,
+) -> laravel::Result<()> {
+    let (first, second) = ordered_pair(left, right)?;
+
+    require_role(tx, &key, left).await?;
+    require_role(tx, &key, right).await?;
+    db::query!(
+        tx,
+        "INSERT INTO authority_role_conflicts (boundary_key,first_role_id,second_role_id)
+                VALUES ({key},{first},{second}) ON CONFLICT DO NOTHING"
+    )
+    .insert()
+    .await?;
+    check_all_role_conflicts(tx, &key).await
+}
+
+pub(crate) async fn remove_exclusion_on(
+    tx: &mut AnyTransaction<'_>,
+    key: String,
+    left: RoleId,
+    right: RoleId,
+) -> laravel::Result<()> {
+    let (first, second) = ordered_pair(left, right)?;
+
+    require_role(tx, &key, left).await?;
+    require_role(tx, &key, right).await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_role_conflicts
+                WHERE boundary_key={key} AND first_role_id={first} AND second_role_id={second}"
+    )
+    .statement()
+    .await?;
     Ok(())
 }

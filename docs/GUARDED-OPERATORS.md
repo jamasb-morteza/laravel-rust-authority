@@ -50,9 +50,9 @@ this exact workflow/candidate/IDs, real-person independence (including
 aliases/controlled identities), and any additional contextual limits.
 Never use a production verifier that unconditionally returns true.
 Host verification of approval evidence is mandatory, including freshness
-and replay policy. This diagnostic-read workflow does not create, persist, consume or
-revoke its approval tickets. Package-owned durable mutation approvals
-are available separately (APPROVALS.md). The callback must not perform writes, consume
+and replay policy. Enable require_durable_approval to issue and consume package-owned
+single-use diagnostic tickets (FINAL-WORKFLOWS.md). Without that
+configuration the original host-owned approval/replay contract applies. The callback must not perform writes, consume
 approval records, open independent authorization transactions or perform
 external effects. Use host-owned read-only approval verification here.
 Existing role-assignment approval consumption has a different contract.
@@ -141,8 +141,8 @@ dynamic same-fact impact, dynamic object isolation, revocation serialization,
 suspended subject, audit privacy/immutability, audit failure and ambient
 transaction rejection.
 
-Remaining: independent security review, operation-bound durable approval
-ticket creation/consumption and replay prevention, protected policy/schema
-publication and role-definition changes, independent fact-change approvals,
+Durable diagnostics, protected policy/schema publication, role-definition
+and independent fact-change approvals are implemented in later slices
+(APPROVALS.md, FINAL-WORKFLOWS.md). Remaining: independent security review,
 full provenance/whole-release impact, external audit retention/export,
 operator-specific load characterization and host-facing UI/API adapters.

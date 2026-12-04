@@ -155,6 +155,8 @@ See docs/ADMINISTRATION.md for modes, approval requirements and limitations.
 Package-owned durable approval tickets, independent fact-change approval,
 and protected static/dynamic publication are available through the
 configured administrative services. See [APPROVALS.md](docs/APPROVALS.md).
+Durable diagnostic approvals and protected role definitions are described
+in [FINAL-WORKFLOWS.md](docs/FINAL-WORKFLOWS.md).
 
 ## Authorized resource service types
 
