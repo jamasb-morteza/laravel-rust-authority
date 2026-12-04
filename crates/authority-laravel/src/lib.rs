@@ -32,7 +32,8 @@ pub use crud::{CreatePolicy, DeletePolicy};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
 pub use dynamic::{
-    DynamicFieldMutation, DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest,
+    DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
+    DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
 pub use fields::{

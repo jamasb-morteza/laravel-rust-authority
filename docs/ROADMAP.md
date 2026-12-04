@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections | Inference-safe search/aggregates, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention and guarded dynamic fact changes | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -381,3 +381,28 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: atomic dynamic permission fact migration/retention at policy
   publication; then guarded dynamic fact administration, inference-safe
   search/aggregation and distributed consistency.
+
+
+## Dynamic permission retention and guarded administration (2026-12-04)
+
+- AUTH-F04: explicit preview_retention and consuming publish_retained,
+  full unchanged permission-bearing manifests and backing contracts;
+  revision-fenced inventory, atomic version publication and permission
+  key transition with stable IDs. Retain role/direct Allows and Denies,
+  relationship terminal IDs/closure, grants and original validity/
+  revocation; no copying, same-name resurrection or implicit reset.
+  Audit old/new key; old manifests immutable. New definitions get new IDs.
+- AUTH-F10: DynamicFactAdministration with exact action, loaded logical
+  object/ability/release, separate administrative row policy, live actor
+  and target locks, host verifier, direct self/held role/self grant
+  checks. Reuse same executor for maintenance and protected operations.
+- Real PostgreSQL regression: stale preview, changed/omitted manifest,
+  exact identity/effect retention, original grant IDs, expiry/revocation,
+  userset and role inheritance, stale policy/guard, cross-object grant
+  and relationship denial, protected direct/role/relation/grant changes.
+- See DYNAMIC-PERMISSION-RETENTION.md and ADR 0023. Changed-manifest
+  remapping, partial retain/reset, guarded publication, full effective
+  impact simulation, dynamic delegation and retention/compaction
+  policy remain open. No new dependency or migration.
+- Next: inference-safe search/sort/aggregation (AUTH-D06/F03),
+  followed by distributed revision consistency/cache/locks.

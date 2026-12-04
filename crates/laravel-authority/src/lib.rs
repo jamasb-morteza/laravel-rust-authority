@@ -17,5 +17,6 @@ pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]
 pub use authority_laravel::{
-    DynamicFieldMutation, DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest,
+    DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
+    DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };

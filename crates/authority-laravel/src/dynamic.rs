@@ -1,11 +1,13 @@
 //! Immutable published runtime manifests. One authoritative version,
 //! one compiler, one audited revision transaction.
 use crate::{
-    Authority, AuthorizedQuery, DelegationDepth, FieldRule, GrantId, GrantTerms, MutationPatch,
-    MutationPolicy, ProjectedRow, RelationshipSubject, RoleId, VersionedPolicy,
+    Authority, AuthorizedQuery, DelegationDepth, FactAdminAction, FactChangeResult, FieldRule,
+    GrantId, GrantTerms, MutationPatch, MutationPolicy, ProjectedRow, RelationshipSubject, RoleId,
+    VersionedPolicy,
     audit::AuditMeta,
     fields::project,
     grants::{RootGrant, issue_root},
+    lower,
     mutation::execute_select,
     rbac::{change_direct_permission, change_role_permission},
     relationships::change_dynamic_relationship,
@@ -49,6 +51,53 @@ impl PreparedDynamicManifest {
     pub const fn resource_type(&self) -> &'static str {
         self.resource_type
     }
+}
+
+/// A permission that will retain its exact identity and all attached facts.
+#[derive(Debug, Clone, db::FromRow)]
+pub struct RetainedPermission {
+    pub id: i64,
+    pub resource_type: String,
+    pub permission_key: String,
+    pub role_permissions: i64,
+    pub direct_permissions: i64,
+    pub relationships: i64,
+    pub grants: i64,
+}
+
+/// Opaque, revision-fenced preview of the exact snapshot to publish.
+/// No mutable manifest or permission mapping is exposed to the caller.
+pub struct RetentionPreview {
+    authority: Authority,
+    boundary: AuthorizationBoundary,
+    expected: i64,
+    version: i64,
+    revision: i64,
+    manifests: Vec<PreparedDynamicManifest>,
+    permissions: Vec<RetainedPermission>,
+}
+impl RetentionPreview {
+    pub fn boundary(&self) -> AuthorizationBoundary {
+        self.boundary
+    }
+    pub fn current_version(&self) -> i64 {
+        self.expected
+    }
+    pub fn next_version(&self) -> i64 {
+        self.version
+    }
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+    pub fn permissions(&self) -> &[RetainedPermission] {
+        &self.permissions
+    }
+}
+
+enum PublicationMode {
+    Empty,
+    Reset,
+    Retain(i64),
 }
 
 /// Trusted administrative publication and historical inspection interface.
@@ -102,8 +151,14 @@ impl DynamicSchemaRegistry {
         version: i64,
         manifests: &[PreparedDynamicManifest],
     ) -> laravel::Result<()> {
-        self.publish_inner(boundary, expected, version, manifests, false)
-            .await
+        self.publish_inner(
+            boundary,
+            expected,
+            version,
+            manifests,
+            PublicationMode::Empty,
+        )
+        .await
     }
 
     /// Explicitly replace a permission-enabled release. All previous
@@ -117,17 +172,79 @@ impl DynamicSchemaRegistry {
         version: i64,
         manifests: &[PreparedDynamicManifest],
     ) -> laravel::Result<()> {
-        self.publish_inner(boundary, expected, version, manifests, true)
-            .await
+        self.publish_inner(
+            boundary,
+            expected,
+            version,
+            manifests,
+            PublicationMode::Reset,
+        )
+        .await
     }
 
-    async fn publish_inner(
+    /// Trusted read-only impact preview. Every current permission-bearing
+    /// object must have an exact unchanged source and backing contract in
+    /// the proposed complete snapshot. New objects may be added. No
+    /// implicit reset or cross-object mapping. Counts include inactive grants.
+    pub async fn preview_retention(
         &self,
         boundary: AuthorizationBoundary,
         expected: i64,
         version: i64,
+        manifests: Vec<PreparedDynamicManifest>,
+    ) -> laravel::Result<RetentionPreview> {
+        self.validate_release(expected, version, &manifests)?;
+        let connection = self.authority.connection(boundary)?;
+        let key = boundary.key();
+        let (revision, permissions) = Box::pin(connection.transaction(async |tx| {
+            current_revision(tx, boundary, expected).await?;
+            let revision = db::query!(
+                tx,
+                "SELECT revision FROM authority_boundaries
+                WHERE boundary_key={key} AND policy_version={expected} FOR SHARE"
+            )
+            .scalar::<i64>()
+            .await?
+            .ok_or_else(|| abort_with(409, "Retention preview version conflict"))?;
+            let permissions = retention_permissions(tx, boundary, expected, &manifests).await?;
+            Ok((revision, permissions))
+        }))
+        .await?;
+        Ok(RetentionPreview {
+            authority: self.authority.clone(),
+            boundary,
+            expected,
+            version,
+            revision,
+            manifests,
+            permissions,
+        })
+    }
+
+    /// Consume an exact preview, requiring that no intervening fact or
+    /// release mutation committed. Atomically re-key retained permission
+    /// definitions without changing their IDs, facts or validity windows.
+    pub async fn publish_retained(&self, preview: RetentionPreview) -> laravel::Result<()> {
+        if !Arc::ptr_eq(&self.authority.registry, &preview.authority.registry)
+            || self.authority.connection != preview.authority.connection
+        {
+            return Err(abort_with(422, "Retention preview configuration mismatch"));
+        }
+        self.publish_inner(
+            preview.boundary,
+            preview.expected,
+            preview.version,
+            &preview.manifests,
+            PublicationMode::Retain(preview.revision),
+        )
+        .await
+    }
+
+    fn validate_release(
+        &self,
+        expected: i64,
+        version: i64,
         manifests: &[PreparedDynamicManifest],
-        reset_permissions: bool,
     ) -> laravel::Result<()> {
         if expected <= 0 || version <= expected || manifests.len() > MAX_RELEASE_MANIFESTS {
             return Err(abort_with(422, "Invalid dynamic schema release"));
@@ -148,17 +265,40 @@ impl DynamicSchemaRegistry {
                 return Err(abort_with(422, "Invalid or duplicate prepared manifest"));
             }
         }
+        Ok(())
+    }
+
+    async fn publish_inner(
+        &self,
+        boundary: AuthorizationBoundary,
+        expected: i64,
+        version: i64,
+        manifests: &[PreparedDynamicManifest],
+        mode: PublicationMode,
+    ) -> laravel::Result<()> {
+        self.validate_release(expected, version, manifests)?;
         let boundary_key = boundary.key();
         self.authority.revisions().mutate_recorded(boundary,AuditMeta::maintenance("dynamic_schemas_published"),async |tx| {
             let revision=current_revision(tx,boundary,expected).await?;
             let active_prefix=format!("dynamic.v{expected}.%");
-            if !reset_permissions {
-                let active=db::query!(tx,"SELECT EXISTS (SELECT 1 FROM authority_permissions
-                    WHERE boundary_key={boundary_key} AND permission_key LIKE {active_prefix})")
-                    .scalar::<bool>().await?;
-                if active!=Some(false) {
-                    return Err(abort_with(409,"Replacing a dynamic permission release requires explicit reset"));
-                }
+            let mut retained=BTreeMap::new();
+            match mode {
+                PublicationMode::Empty=>{
+                    let active=db::query!(tx,"SELECT EXISTS (SELECT 1 FROM authority_permissions
+                        WHERE boundary_key={boundary_key} AND permission_key LIKE {active_prefix})").scalar::<bool>().await?;
+                    if active!=Some(false) {
+                        return Err(abort_with(409,"Replacing a dynamic permission release requires explicit reset or retention"));
+                    }
+                },
+                PublicationMode::Reset=>{},
+                PublicationMode::Retain(reviewed_revision)=>{
+                    if revision.checked_sub(1)!=Some(reviewed_revision) {
+                        return Err(abort_with(409,"Retention preview is stale"));
+                    }
+                    for row in retention_permissions(tx,boundary,expected,manifests).await? {
+                        retained.insert((row.resource_type,row.permission_key),row.id);
+                    }
+                },
             }
             advance_policy_version(tx,boundary,Some(expected),version).await?;
             for m in manifests {
@@ -173,11 +313,21 @@ impl DynamicSchemaRegistry {
                 for spec in &m.permissions {
                     let permission_key=dynamic_permission_key(version,object_key,&spec.ability)
                         .map_err(|_|abort_with(422,"Invalid logical permission key"))?;
-                    db::query!(tx,"INSERT INTO authority_permissions(boundary_key,resource_key,resource_id_kind,permission_key)
-                        VALUES ({boundary_key},{resource_type},{id_kind},{permission_key})").insert().await?;
+                    let old_key=dynamic_permission_key(expected,object_key,&spec.ability)
+                        .map_err(|_|abort_with(422,"Invalid logical permission key"))?;
+                    if let Some(id)=retained.remove(&(resource_type.to_owned(),old_key.clone())) {
+                        let changed=db::query!(tx,"UPDATE authority_permissions SET permission_key={permission_key}
+                            WHERE boundary_key={boundary_key} AND id={id} AND resource_key={resource_type}
+                            AND permission_key={old_key} AND resource_id_kind={id_kind}").update().await?;
+                        if changed!=1 {return Err(abort_with(409,"Retained permission changed"));}
+                    }else{
+                        db::query!(tx,"INSERT INTO authority_permissions(boundary_key,resource_key,resource_id_kind,permission_key)
+                            VALUES ({boundary_key},{resource_type},{id_kind},{permission_key})").insert().await?;
+                    }
                 }
 
             }
+            if !retained.is_empty(){return Err(abort_with(409,"Incomplete retention mapping"));}
             Ok(())
         }).await
     }
@@ -328,6 +478,7 @@ impl DynamicSchemaRegistry {
             inner,
             boundary,
             object: object.to_owned(),
+            logical_ability: logical_ability.to_owned(),
             discriminator,
             permission,
             read_fields,
@@ -335,6 +486,68 @@ impl DynamicSchemaRegistry {
         })
     }
 }
+// Exact snapshot validation; no syntactic or semantic equivalence guessing.
+async fn retention_permissions(
+    tx: &mut db::AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    expected: i64,
+    manifests: &[PreparedDynamicManifest],
+) -> laravel::Result<Vec<RetainedPermission>> {
+    let key = boundary.key();
+    let prefix = format!("dynamic.v{expected}.%");
+    let active=db::query!(tx,"SELECT p.id,p.resource_key AS resource_type,p.permission_key,
+        (SELECT count(*) FROM authority_role_permissions r WHERE r.boundary_key=p.boundary_key AND r.permission_id=p.id) AS role_permissions,
+        (SELECT count(*) FROM authority_principal_permissions r WHERE r.boundary_key=p.boundary_key AND r.permission_id=p.id) AS direct_permissions,
+        (SELECT count(*) FROM authority_relationship_tuples r WHERE r.boundary_key=p.boundary_key AND r.object_type=p.resource_key AND r.relation_key='dynamic-'||p.id::text) AS relationships,
+        (SELECT count(*) FROM authority_resource_grants g WHERE g.boundary_key=p.boundary_key AND g.permission_id=p.id) AS grants
+        FROM authority_permissions p WHERE p.boundary_key={key} AND p.permission_key LIKE {prefix}
+        ORDER BY p.resource_key,p.permission_key").select_as::<RetainedPermission>().await?;
+    let mut unmatched = active
+        .iter()
+        .map(|p| (p.resource_type.clone(), p.permission_key.clone()))
+        .collect::<BTreeSet<_>>();
+    for m in manifests {
+        let resource_type = m.resource_type;
+        let object = m.object_key.as_str();
+        let mut matched = false;
+        for spec in &m.permissions {
+            let old_key = dynamic_permission_key(expected, object, &spec.ability)
+                .map_err(|_| abort_with(422, "Invalid logical permission key"))?;
+            matched |= unmatched.remove(&(resource_type.to_owned(), old_key));
+        }
+        if matched {
+            let old=db::query!(tx,"SELECT policy_version,source,storage_contract FROM authority_dynamic_schemas
+                WHERE boundary_key={key} AND policy_version={expected} AND resource_type={resource_type} AND object_key={object}")
+                .select_one_as::<StoredManifest>().await?
+                .ok_or_else(||abort_with(409,"Retained manifest missing"))?;
+            if old.source != m.source || old.storage_contract != m.storage_contract {
+                return Err(abort_with(
+                    409,
+                    "Retention requires an unchanged permission-bearing manifest",
+                ));
+            }
+            // Detect incomplete/inconsistent catalog before publication.
+            for spec in &m.permissions {
+                let old_key = dynamic_permission_key(expected, object, &spec.ability)
+                    .map_err(|_| abort_with(422, "Invalid logical permission key"))?;
+                if !active
+                    .iter()
+                    .any(|p| p.resource_type == resource_type && p.permission_key == old_key)
+                {
+                    return Err(abort_with(409, "Retained manifest catalog incomplete"));
+                }
+            }
+        }
+    }
+    if !unmatched.is_empty() {
+        return Err(abort_with(
+            409,
+            "Retention cannot omit current permission definitions",
+        ));
+    }
+    Ok(active)
+}
+
 #[derive(db::FromRow)]
 struct StoredManifest {
     policy_version: i64,
@@ -397,6 +610,7 @@ pub struct DynamicPolicy<R: Resource> {
     inner: VersionedPolicy<R>,
     boundary: AuthorizationBoundary,
     object: String,
+    logical_ability: String,
     discriminator: &'static str,
     permission: Option<DynamicPermission>,
     read_fields: BTreeMap<String, FieldRule<R>>,
@@ -498,30 +712,22 @@ impl<R: Resource> DynamicPolicy<R> {
         })
     }
 
+    pub fn object_key(&self) -> &str {
+        &self.object
+    }
+    pub fn logical_ability(&self) -> &str {
+        &self.logical_ability
+    }
+    pub fn version(&self) -> i64 {
+        self.inner.version()
+    }
+
     /// Trusted maintenance only. Every fact change requires the exact
     /// loaded release, object and ability. No arbitrary permission key.
     pub async fn change_role_permission(&self, role: RoleId, grant: bool) -> laravel::Result<()> {
-        let catalog = self.catalog()?;
-        self.inner
-            .authority()
-            .revisions()
-            .mutate_recorded(
-                self.boundary,
-                AuditMeta::maintenance("dynamic_role_permission_changed"),
-                async |tx| {
-                    current_revision(tx, self.boundary, self.inner.version()).await?;
-                    change_role_permission(
-                        tx,
-                        self.boundary,
-                        catalog,
-                        role,
-                        self.inner.ability(),
-                        grant,
-                    )
-                    .await
-                },
-            )
+        self.maintain(DynamicFactChange::RolePermission { role, grant })
             .await
+            .map(|_| ())
     }
 
     pub async fn change_direct_permission(
@@ -529,27 +735,9 @@ impl<R: Resource> DynamicPolicy<R> {
         principal: EntityIdentity,
         effect: Option<PermissionEffect>,
     ) -> laravel::Result<()> {
-        let catalog = self.catalog()?;
-        self.inner
-            .authority()
-            .revisions()
-            .mutate_recorded(
-                self.boundary,
-                AuditMeta::maintenance("dynamic_direct_permission_changed"),
-                async |tx| {
-                    current_revision(tx, self.boundary, self.inner.version()).await?;
-                    change_direct_permission(
-                        tx,
-                        self.boundary,
-                        catalog,
-                        principal,
-                        self.inner.ability(),
-                        effect,
-                    )
-                    .await
-                },
-            )
+        self.maintain(DynamicFactChange::DirectPermission { principal, effect })
             .await
+            .map(|_| ())
     }
 
     pub async fn change_relationship(
@@ -558,42 +746,13 @@ impl<R: Resource> DynamicPolicy<R> {
         subject: RelationshipSubject,
         grant: bool,
     ) -> laravel::Result<()> {
-        let permission = self
-            .permission
-            .filter(|p| p.relationships)
-            .ok_or_else(|| abort_with(422, "Dynamic relationships not enabled"))?;
-        self.inner
-            .authority()
-            .revisions()
-            .mutate_recorded(
-                self.boundary,
-                AuditMeta::maintenance("dynamic_relationship_changed"),
-                async |tx| {
-                    current_revision(tx, self.boundary, self.inner.version()).await?;
-                    self.lock_object(tx, target).await?;
-                    let identity = self
-                        .inner
-                        .authority()
-                        .registry()
-                        .resolve(
-                            self.boundary,
-                            R::AUTHORITY_KEY,
-                            SecurityId::from_identifier(target.value())
-                                .map_err(|_| abort_with(422, "Invalid dynamic object ID"))?,
-                        )
-                        .map_err(|_| abort_with(403, "Invalid dynamic object identity"))?;
-                    change_dynamic_relationship(
-                        tx,
-                        self.boundary,
-                        subject,
-                        permission.id,
-                        identity,
-                        grant,
-                    )
-                    .await
-                },
-            )
-            .await
+        self.maintain(DynamicFactChange::Relationship {
+            target,
+            subject,
+            grant,
+        })
+        .await
+        .map(|_| ())
     }
 
     pub async fn issue_grant(
@@ -602,53 +761,131 @@ impl<R: Resource> DynamicPolicy<R> {
         subject: RelationshipSubject,
         terms: GrantTerms,
     ) -> laravel::Result<GrantId> {
-        let catalog = self.catalog()?;
-        if !self.permission.is_some_and(|p| p.grants) {
-            return Err(abort_with(422, "Dynamic grants not enabled"));
+        match self
+            .maintain(DynamicFactChange::IssueGrant {
+                target,
+                subject,
+                terms,
+            })
+            .await?
+        {
+            FactChangeResult::Issued(id) => Ok(id),
+            FactChangeResult::Changed => Err(abort_with(500, "Dynamic grant result unavailable")),
         }
+    }
+
+    pub async fn revoke_grant(&self, id: GrantId) -> laravel::Result<()> {
+        self.maintain(DynamicFactChange::RevokeGrant { id })
+            .await
+            .map(|_| ())
+    }
+
+    async fn maintain(&self, change: DynamicFactChange<R>) -> laravel::Result<FactChangeResult> {
         self.inner
             .authority()
             .revisions()
             .mutate_recorded(
                 self.boundary,
-                AuditMeta::maintenance("dynamic_grant_issued"),
+                AuditMeta::maintenance(change.audit_key()),
                 async |tx| {
                     current_revision(tx, self.boundary, self.inner.version()).await?;
-                    self.lock_object(tx, target).await?;
-                    issue_root(
-                        tx,
-                        self.boundary,
-                        catalog,
-                        RootGrant {
-                            target,
-                            ability: self.inner.ability(),
-                            subject,
-                            terms,
-                            depth: DelegationDepth::new(0).expect("nondelegable root"),
-                        },
-                    )
-                    .await
+                    self.apply_fact(tx, change).await
                 },
             )
             .await
     }
 
-    pub async fn revoke_grant(&self, id: GrantId) -> laravel::Result<()> {
-        let permission = self
-            .permission
-            .filter(|p| p.grants)
-            .ok_or_else(|| abort_with(422, "Dynamic grants not enabled"))?;
-        let boundary_key = self.boundary.key();
-        let id = id.get();
-        let permission_id = permission.id;
-        self.inner.authority().revisions().mutate_recorded(self.boundary,AuditMeta::maintenance("dynamic_grant_revoked"),async |tx| {
-            current_revision(tx,self.boundary,self.inner.version()).await?;
-            let changed=db::query!(tx,"UPDATE authority_resource_grants SET revoked_at=statement_timestamp()
-                WHERE boundary_key={boundary_key} AND permission_id={permission_id} AND id={id} AND revoked_at IS NULL
-                  AND parent_grant_id IS NULL AND remaining_depth=0").update().await?;
-            if changed!=1 {return Err(abort_with(404,"Active dynamic grant not found"));}
-            Ok(())
-        }).await
+    // One transaction executor for trusted maintenance and guarded admin.
+    async fn apply_fact(
+        &self,
+        tx: &mut db::AnyTransaction<'_>,
+        change: DynamicFactChange<R>,
+    ) -> laravel::Result<FactChangeResult> {
+        let catalog = self.catalog()?;
+        let ability = self.inner.ability();
+        match change {
+            DynamicFactChange::RolePermission { role, grant } => {
+                change_role_permission(tx, self.boundary, catalog, role, ability, grant).await?;
+            }
+            DynamicFactChange::DirectPermission { principal, effect } => {
+                change_direct_permission(tx, self.boundary, catalog, principal, ability, effect)
+                    .await?;
+            }
+            DynamicFactChange::Relationship {
+                target,
+                subject,
+                grant,
+            } => {
+                let permission = self
+                    .permission
+                    .filter(|p| p.relationships)
+                    .ok_or_else(|| abort_with(422, "Dynamic relationships not enabled"))?;
+                self.lock_object(tx, target).await?;
+                let identity = self.object_identity(target)?;
+                change_dynamic_relationship(
+                    tx,
+                    self.boundary,
+                    subject,
+                    permission.id,
+                    identity,
+                    grant,
+                )
+                .await?;
+            }
+            DynamicFactChange::IssueGrant {
+                target,
+                subject,
+                terms,
+            } => {
+                if !self.permission.is_some_and(|p| p.grants) {
+                    return Err(abort_with(422, "Dynamic grants not enabled"));
+                }
+                self.lock_object(tx, target).await?;
+                let id = issue_root(
+                    tx,
+                    self.boundary,
+                    catalog,
+                    RootGrant {
+                        target,
+                        ability,
+                        subject,
+                        terms,
+                        depth: DelegationDepth::new(0).expect("nondelegable root"),
+                    },
+                )
+                .await?;
+                return Ok(FactChangeResult::Issued(id));
+            }
+            DynamicFactChange::RevokeGrant { id } => {
+                let permission_id = self
+                    .permission
+                    .filter(|p| p.grants)
+                    .ok_or_else(|| abort_with(422, "Dynamic grants not enabled"))?
+                    .id;
+                let boundary_key = self.boundary.key();
+                let id = id.get();
+                let changed=db::query!(tx,"UPDATE authority_resource_grants SET revoked_at=statement_timestamp()
+                    WHERE boundary_key={boundary_key} AND permission_id={permission_id} AND id={id} AND revoked_at IS NULL
+                      AND parent_grant_id IS NULL AND remaining_depth=0").update().await?;
+                if changed != 1 {
+                    return Err(abort_with(404, "Active dynamic grant not found"));
+                }
+            }
+        }
+        Ok(FactChangeResult::Changed)
+    }
+
+    fn object_identity(&self, target: ResourceId<R>) -> laravel::Result<EntityIdentity> {
+        self.inner
+            .authority()
+            .registry()
+            .resolve(
+                self.boundary,
+                R::AUTHORITY_KEY,
+                SecurityId::from_identifier(target.value())
+                    .map_err(|_| abort_with(422, "Invalid dynamic object ID"))?,
+            )
+            .map_err(|_| abort_with(403, "Invalid dynamic object identity"))
     }
 
     fn catalog(&self) -> laravel::Result<&PermissionCatalog<R>> {
@@ -687,6 +924,218 @@ impl<R: Resource> DynamicPolicy<R> {
             return Err(abort_with(404, "Dynamic object record unavailable"));
         }
         Ok(())
+    }
+}
+
+/// Exact command on the loaded object/ability. No caller-supplied logical
+/// ability, relation namespace, permission ID or publication version.
+pub enum DynamicFactChange<R: Resource> {
+    DirectPermission {
+        principal: EntityIdentity,
+        effect: Option<PermissionEffect>,
+    },
+    RolePermission {
+        role: RoleId,
+        grant: bool,
+    },
+    Relationship {
+        target: ResourceId<R>,
+        subject: RelationshipSubject,
+        grant: bool,
+    },
+    IssueGrant {
+        target: ResourceId<R>,
+        subject: RelationshipSubject,
+        terms: GrantTerms,
+    },
+    RevokeGrant {
+        id: GrantId,
+    },
+}
+impl<R: Resource> Copy for DynamicFactChange<R> {}
+impl<R: Resource> Clone for DynamicFactChange<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<R: Resource> DynamicFactChange<R> {
+    pub fn action(&self) -> FactAdminAction {
+        use FactAdminAction::*;
+        match self {
+            Self::DirectPermission {
+                effect: Some(PermissionEffect::Allow),
+                ..
+            } => DirectAllow,
+            Self::DirectPermission {
+                effect: Some(PermissionEffect::Deny),
+                ..
+            } => DirectDeny,
+            Self::DirectPermission { effect: None, .. } => DirectRevoke,
+            Self::RolePermission { grant: true, .. } => RolePermissionGrant,
+            Self::RolePermission { grant: false, .. } => RolePermissionRevoke,
+            Self::Relationship { grant: true, .. } => RelationshipGrant,
+            Self::Relationship { grant: false, .. } => RelationshipRevoke,
+            Self::IssueGrant { terms, .. } => match terms.effect {
+                PermissionEffect::Allow => GrantAllow,
+                PermissionEffect::Deny => GrantDeny,
+            },
+            Self::RevokeGrant { .. } => GrantRevoke,
+        }
+    }
+    fn audit_key(&self) -> &'static str {
+        match self {
+            Self::DirectPermission { .. } => "dynamic_direct_permission_changed",
+            Self::RolePermission { .. } => "dynamic_role_permission_changed",
+            Self::Relationship { .. } => "dynamic_relationship_changed",
+            Self::IssueGrant { .. } => "dynamic_grant_issued",
+            Self::RevokeGrant { .. } => "dynamic_grant_revoked",
+        }
+    }
+}
+
+/// Guarded administration of one published dynamic logical ability.
+/// Separate trusted administrative policy, exact action, boundary and
+/// version; host verifier owns indirect escalation/approval and mapping.
+pub struct DynamicFactAdministration<A: Resource, R: Resource> {
+    policy: VersionedPolicy<A>,
+    target: DynamicPolicy<R>,
+    action: FactAdminAction,
+}
+impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
+    pub fn new(
+        policy: VersionedPolicy<A>,
+        target: DynamicPolicy<R>,
+        action: FactAdminAction,
+    ) -> laravel::Result<Self> {
+        if policy.version() != target.inner.version()
+            || !Arc::ptr_eq(
+                &policy.authority().registry,
+                &target.inner.authority().registry,
+            )
+            || policy.authority().connection != target.inner.authority().connection
+        {
+            return Err(abort_with(
+                422,
+                "Dynamic administrative configuration mismatch",
+            ));
+        }
+        target.catalog()?;
+        Ok(Self {
+            policy,
+            target,
+            action,
+        })
+    }
+
+    pub fn object_key(&self) -> &str {
+        self.target.object_key()
+    }
+    pub fn logical_ability(&self) -> &str {
+        self.target.logical_ability()
+    }
+    pub fn version(&self) -> i64 {
+        self.target.version()
+    }
+
+    /// The verifier is trusted host code. Check exact admin target mapping,
+    /// logical object/ability scope, current membership, contextual
+    /// attenuation, indirect self-escalation (aliases/usersets/role holders,
+    /// Deny removal) and approvals. No authorization writes or external
+    /// effects inside the verifier. Direct self changes are rejected here.
+    pub async fn change<F>(
+        &self,
+        context: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: DynamicFactChange<R>,
+        verify: F,
+    ) -> laravel::Result<FactChangeResult>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicFactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        if context.boundary() != self.target.boundary || change.action() != self.action {
+            return Err(abort_with(403, "Dynamic administrative scope mismatch"));
+        }
+        let authority = self.policy.authority();
+        let boundary = context.boundary();
+        let actor = context.actor();
+        let check = |identity: EntityIdentity| {
+            if identity.boundary() != boundary
+                || identity == actor
+                || identity == context.principal()
+            {
+                Err(abort_with(403, "Invalid dynamic administrative target"))
+            } else {
+                Ok(())
+            }
+        };
+        match change {
+            DynamicFactChange::DirectPermission { principal, .. } => check(principal)?,
+            DynamicFactChange::Relationship {
+                target, subject, ..
+            }
+            | DynamicFactChange::IssueGrant {
+                target, subject, ..
+            } => {
+                check(subject.parts().0)?;
+                check(self.target.object_identity(target)?)?;
+            }
+            _ => {}
+        }
+        let plan = self.policy.bind(context)?;
+        let conn = authority.connection(boundary)?;
+        authority.revisions().mutate_recorded(boundary,
+            AuditMeta::guarded(change.audit_key(),actor,Some((A::AUTHORITY_KEY,admin_target.value().revision_key()))),
+            async |tx|{
+                let revision=current_revision(tx,boundary,self.policy.version()).await?;
+                crate::lifecycle::require_live_context(tx,context).await?;
+                let query=conn.table(A::TABLE)
+                    .filter(col(A::ID_FIELD).eq(value_expr(admin_target.value().as_value())))
+                    .filter(lower(&conn,plan.predicate()) & self.policy.fence(&conn,context,revision))
+                    .select([A::ID_FIELD]);
+                if execute_select(tx,&query.clone().lock_for_update().to_sql()?).await?.len()!=1{
+                    return Err(abort_with(403,"Dynamic administrative policy denied"));
+                }
+                let key=boundary.key();
+                let principal_type=actor.entity_type();
+                let principal_key=actor.id().key();
+                // Lock record-specific targets before final administrative
+                // authorization, so an expiry during the wait cannot authorize.
+                match change {
+                    DynamicFactChange::RolePermission{role,..}=>{
+                        let role_id=role.get();
+                        let self_change=db::query!(tx,"SELECT EXISTS (
+                            SELECT 1 FROM authority_principal_roles a
+                            JOIN authority_role_closure c ON c.boundary_key=a.boundary_key AND c.ancestor_role_id=a.role_id
+                            WHERE a.boundary_key={key} AND a.principal_type={principal_type}
+                              AND a.principal_key={principal_key} AND c.descendant_role_id={role_id})").scalar::<bool>().await?;
+                        if self_change!=Some(false){return Err(abort_with(403,"Self-benefiting role change denied"));}
+                    },
+                    DynamicFactChange::Relationship{target,..}|DynamicFactChange::IssueGrant{target,..}=>{
+                        self.target.lock_object(tx,target).await?;
+                        crate::audit::record_target(tx,boundary,self.target.object_identity(target)?).await?;
+                    },
+                    DynamicFactChange::RevokeGrant{id}=>{
+                        let grant_id=id.get();
+                        let permission_id=self.target.permission.filter(|p|p.grants)
+                            .ok_or_else(||abort_with(422,"Dynamic grants not enabled"))?.id;
+                        let self_change=db::query!(tx,"SELECT EXISTS (SELECT 1 FROM authority_resource_grants
+                            WHERE boundary_key={key} AND permission_id={permission_id} AND id={grant_id}
+                              AND subject_type={principal_type} AND subject_key={principal_key} AND subject_relation IS NULL)").scalar::<bool>().await?;
+                        if self_change!=Some(false){return Err(abort_with(403,"Self-targeted grant change denied"));}
+                    },
+                    _=>{},
+                }
+                if !verify(tx,context,admin_target,&change).await? ||
+                    execute_select(tx,&query.to_sql()?).await?.len()!=1 {
+                    return Err(abort_with(403,"Dynamic administrative policy denied"));
+                }
+                self.target.apply_fact(tx,change).await
+            }).await
     }
 }
 

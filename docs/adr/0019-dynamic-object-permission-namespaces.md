@@ -27,3 +27,9 @@ Atomic fact migration and impact preview remain future work; no claim
 of preservation across releases. Historical fact compaction, guarded
 dynamic administration, dynamic field/mutation policies and independent
 review remain pending. No extra dependency or new persistence table.
+
+
+Superseded in part by ADR 0023: conservative explicit retention for
+byte-identical permission-bearing manifests and guarded dynamic fact
+administration are now available. Reset remains explicit; no automatic
+semantic remapping.

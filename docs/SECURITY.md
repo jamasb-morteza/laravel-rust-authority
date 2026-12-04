@@ -187,3 +187,15 @@ final postcondition. Host must supply fresh IDs, correct constraints,
 safe domain triggers/cascades and current membership verification.
 No dynamic CRUD, general cross-record invariant or deferred trigger
 security guarantee. See PROTECTED-CRUD.md.
+
+
+Dynamic permission retention is explicit and exact-source/contract only.
+The opaque preview owns its snapshot and binds current revision; all
+retained permission keys move atomically while ID, grant terms,
+revocations, role/direct effects and terminal relations stay unchanged.
+No implicit reset or resurrection of historical omitted/reset facts.
+Guarded dynamic fact changes require the separate versioned anchor
+policy, exact dynamic target/ability/action and live host verification.
+Host owns indirect escalation, approval and scope. No automatic
+semantic equivalence or guarded schema publication claim. See
+DYNAMIC-PERMISSION-RETENTION.md.

@@ -211,3 +211,17 @@ wrong ability, denied row, unused permit, swallowed invalid patch,
 callback error after apply, successful update. Compile-fail checks
 reject wrong ability, constructor, double apply and escaped permit.
 Dedicated stress/performance and independent review remain open.
+
+
+## Dynamic permission retention and guarded administration
+
+Real PostgreSQL: reject omitted and changed permission-bearing manifests,
+stale revision preview, preserve exact permission IDs and audited
+key transition, role/direct Deny and Allow, userset closure, grant
+IDs/windows, expired/revoked grants remain inactive, original grant
+ID revocation, old policy/scope invalidated, reset/recreate no revival.
+Guarded direct/role/relationship/grant operations reject wrong anchor,
+verifier, action, self/held role, cross-object target/grant and stale
+release; successful independent grants/revokes remain object-scoped.
+Changed-manifest mapping and full effective-access impact simulation
+are not implemented.

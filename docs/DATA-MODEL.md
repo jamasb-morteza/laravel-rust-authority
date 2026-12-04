@@ -113,8 +113,12 @@ the existing role/direct permission facts, relationship tuples/closure
 and resource grant tables. Keys include dynamic.v<release>.<object>.<ability>
 within the existing boundary/backing resource namespace. Generated
 terminal relation names use dynamic-<permission_id>. Historical facts
-remain inert outside their release and retain audit lineage; explicit
-retention/compaction remains pending. No new table.
+remain inert outside their release. Explicit unchanged-manifest retention
+re-keys the existing permission row in place; ID and dependent facts
+are unchanged, including terminal relation names and original grant
+validity/revocation. Immutable old manifest source and audit before/after
+keys preserve lineage. Reset keeps historical keys inert; compaction and
+changed-manifest remapping remain pending. No new table.
 
 
 Protected CRUD reuses the same fact cleanup, lifecycle tombstones and

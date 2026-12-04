@@ -248,10 +248,13 @@ logical object and ability: RBAC/direct permissions, optional ReBAC
 relationships and GBAC resource grants. Existing typed ABAC, mandatory
 object/tenant predicates and explicit Deny remain authoritative. Catalogs
 are provisioned in the immutable release transaction; loaded policies
-expose trusted revisioned fact administration. New releases use distinct
-permission namespaces and require explicit reset of prior dynamic facts.
-See docs/DYNAMIC-SCHEMAS.md for the fixed discriminator contract,
-administrative trust requirements and release migration limitations.
+expose trusted revisioned fact administration. Replacing a permission-
+enabled release requires explicit reset or a revision-fenced retention
+preview for unchanged permission-bearing manifests. Retention keeps
+permission/grant IDs, all effects and validity windows. DynamicFactAdministration
+guards exact object/ability/action changes with a separate administrative
+policy and host verification. See [DYNAMIC-PERMISSION-RETENTION.md](docs/DYNAMIC-PERMISSION-RETENTION.md)
+and docs/DYNAMIC-SCHEMAS.md for the contract and limits.
 
 ## Independent field authorization
 

@@ -5220,6 +5220,410 @@ async fn dynamic_permissions_equivalence() -> laravel::Result<()> {
     );
     assert!(static_grants.revoke(b, group_grant).await.is_err());
     invoice.revoke_grant(group_grant).await?;
+    // Explicit retention preserves the exact permission identity, including
+    // both Allow and Deny, relation closure and original grant IDs/windows.
+    invoice.change_role_permission(role, true).await?;
+    invoice
+        .change_direct_permission(ctx.actor(), Some(PermissionEffect::Deny))
+        .await?;
+    invoice
+        .change_direct_permission(contact.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    graph.grant(b, subject, "member", group).await?;
+    invoice
+        .change_relationship(ResourceId::new(5), userset, true)
+        .await?;
+    let retained_grant = invoice
+        .issue_grant(
+            ResourceId::new(6),
+            RelationshipSubject::principal(outsider.actor()),
+            GrantTerms::allow(),
+        )
+        .await?;
+    let retained_deny = invoice
+        .issue_grant(ResourceId::new(1), contact_subject, GrantTerms::deny())
+        .await?;
+    let revoked = invoice
+        .issue_grant(
+            ResourceId::new(1),
+            RelationshipSubject::principal(outsider.actor()),
+            GrantTerms::allow(),
+        )
+        .await?;
+    invoice.revoke_grant(revoked).await?;
+    let expiry = conn
+        .query("SELECT statement_timestamp()+interval '1 second'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    let expired = invoice
+        .issue_grant(
+            ResourceId::new(5),
+            RelationshipSubject::principal(outsider.actor()),
+            GrantTerms {
+                expires_at: Some(expiry),
+                ..GrantTerms::allow()
+            },
+        )
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(
+        invoice.query(&outsider).await?.ids_after(None, 100).await?,
+        vec![6]
+    );
+    assert!(
+        registry
+            .preview_retention(b, 2, 3, vec![prepare_tickets()?])
+            .await
+            .is_err()
+    );
+    let changed =
+        registry.prepare::<CustomObject>(&source.replace("total >= 100", "total >= 50"))?;
+    assert!(
+        registry
+            .preview_retention(b, 2, 3, vec![changed, prepare_tickets()?])
+            .await
+            .is_err()
+    );
+    let stale = registry
+        .preview_retention(b, 2, 3, vec![prepare()?, prepare_tickets()?])
+        .await?;
+    assert_eq!(stale.permissions().len(), 3);
+    invoice
+        .change_direct_permission(contact.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    assert!(registry.publish_retained(stale).await.is_err());
+    let old = invoice.query(&contact).await?;
+    let preview = registry
+        .preview_retention(b, 2, 3, vec![prepare()?, prepare_tickets()?])
+        .await?;
+    let read_permission = preview
+        .permissions()
+        .iter()
+        .find(|p| p.permission_key == "dynamic.v2.invoices.read")
+        .unwrap();
+    assert_eq!(read_permission.role_permissions, 1);
+    assert_eq!(read_permission.direct_permissions, 2);
+    assert!(read_permission.relationships > 0);
+    assert!(read_permission.grants >= 5);
+    let retained_id = read_permission.id;
+    let preview_revision = preview.revision();
+    registry.publish_retained(preview).await?;
+    let audit = authority.audit();
+    let events = audit.events_after(b, preview_revision, 10).await?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].policy_version, 3);
+    let changes = audit.changes_after(b, events[0].revision, 0, 500).await?;
+    assert!(changes.iter().any(|change| {
+        change.fact_table == "authority_permissions"
+            && change
+                .before_fact
+                .as_deref()
+                .is_some_and(|s| s.contains("dynamic.v2.invoices.read"))
+            && change
+                .after_fact
+                .as_deref()
+                .is_some_and(|s| s.contains("dynamic.v3.invoices.read"))
+    }));
+    let after = registry
+        .preview_retention(b, 3, 4, vec![prepare()?, prepare_tickets()?])
+        .await?;
+    assert!(
+        after
+            .permissions()
+            .iter()
+            .any(|p| p.id == retained_id && p.permission_key == "dynamic.v3.invoices.read")
+    );
+    assert_eq!(old.count().await?, 0);
+    assert!(invoice.change_role_permission(role, false).await.is_err());
+    let invoice = registry
+        .load::<CustomObject>(b, "invoices", "read", 8)
+        .await?;
+    let ticket = registry
+        .load::<CustomObject>(b, "tickets", "read", 8)
+        .await?;
+    assert_eq!(invoice.query(&ctx).await?.count().await?, 0);
+    assert_eq!(
+        invoice.query(&contact).await?.ids_after(None, 100).await?,
+        vec![5, 6]
+    );
+    assert_eq!(
+        invoice.query(&outsider).await?.ids_after(None, 100).await?,
+        vec![6]
+    );
+    assert_eq!(
+        ticket.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![3]
+    );
+    assert!(invoice.revoke_grant(revoked).await.is_err());
+    invoice.revoke_grant(expired).await?;
+    invoice.revoke_grant(retained_grant).await?;
+    assert_eq!(invoice.query(&outsider).await?.count().await?, 0);
+    invoice.revoke_grant(retained_deny).await?;
+    invoice.change_direct_permission(ctx.actor(), None).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    invoice.change_role_permission(role, false).await?;
+    assert_eq!(
+        invoice.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![5]
+    );
+    invoice
+        .change_direct_permission(contact.actor(), None)
+        .await?;
+    assert_eq!(invoice.query(&contact).await?.count().await?, 0);
+    use authority_laravel::{
+        DynamicFactAdministration, DynamicFactChange, FactAdminAction, FactChangeResult,
+    };
+    let admin_policy = || {
+        authority.policy::<CustomObject>(
+            3,
+            Ability::Update,
+            vec![Rule::allow(
+                Ability::Update,
+                TypedField::<CustomObject, i64>::new("id").eq(6),
+            )],
+            4,
+        )
+    };
+    let load_invoice = async || {
+        registry
+            .load::<CustomObject>(b, "invoices", "read", 8)
+            .await
+    };
+    let admin = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::DirectAllow,
+    )?;
+    assert_eq!(admin.object_key(), "invoices");
+    assert_eq!(admin.logical_ability(), "read");
+    assert_eq!(admin.version(), 3);
+    let verify = async |_: &mut db::AnyTransaction<'_>,
+                        _: &AuthorizationContext,
+                        _: ResourceId<CustomObject>,
+                        _: &DynamicFactChange<CustomObject>| Ok(true);
+    let change = || DynamicFactChange::DirectPermission {
+        principal: outsider.actor(),
+        effect: Some(PermissionEffect::Allow),
+    };
+    assert!(
+        admin
+            .change(&ctx, ResourceId::new(1), change(), verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(&ctx, ResourceId::new(6), change(), async |_, _, _, _| Ok(
+                false
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(
+                &ctx,
+                ResourceId::new(6),
+                DynamicFactChange::DirectPermission {
+                    principal: ctx.actor(),
+                    effect: Some(PermissionEffect::Allow)
+                },
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .change(
+                &ctx,
+                ResourceId::new(6),
+                DynamicFactChange::DirectPermission {
+                    principal: outsider.actor(),
+                    effect: Some(PermissionEffect::Deny)
+                },
+                verify
+            )
+            .await
+            .is_err()
+    );
+    admin
+        .change(&ctx, ResourceId::new(6), change(), verify)
+        .await?;
+    assert_eq!(
+        invoice.query(&outsider).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    assert_eq!(ticket.query(&outsider).await?.count().await?, 0);
+    let revoke = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::DirectRevoke,
+    )?;
+    revoke
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::DirectPermission {
+                principal: outsider.actor(),
+                effect: None,
+            },
+            verify,
+        )
+        .await?;
+    let role_admin = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::RolePermissionGrant,
+    )?;
+    assert!(
+        role_admin
+            .change(
+                &ctx,
+                ResourceId::new(6),
+                DynamicFactChange::RolePermission { role, grant: true },
+                verify
+            )
+            .await
+            .is_err()
+    );
+    let other_role = rbac.create_role(b, "dynamic_guarded_reader").await?;
+    rbac.assign_role(b, outsider.actor(), other_role).await?;
+    role_admin
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::RolePermission {
+                role: other_role,
+                grant: true,
+            },
+            verify,
+        )
+        .await?;
+    assert_eq!(
+        invoice.query(&outsider).await?.ids_after(None, 100).await?,
+        vec![1, 5, 6]
+    );
+    let role_revoke = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::RolePermissionRevoke,
+    )?;
+    role_revoke
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::RolePermission {
+                role: other_role,
+                grant: false,
+            },
+            verify,
+        )
+        .await?;
+    assert_eq!(invoice.query(&outsider).await?.count().await?, 0);
+    let rel_admin = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::RelationshipGrant,
+    )?;
+    let out_subject = RelationshipSubject::principal(outsider.actor());
+    assert!(
+        rel_admin
+            .change(
+                &ctx,
+                ResourceId::new(6),
+                DynamicFactChange::Relationship {
+                    target: ResourceId::new(3),
+                    subject: out_subject,
+                    grant: true
+                },
+                verify
+            )
+            .await
+            .is_err()
+    );
+    rel_admin
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::Relationship {
+                target: ResourceId::new(1),
+                subject: out_subject,
+                grant: true,
+            },
+            verify,
+        )
+        .await?;
+    assert_eq!(
+        invoice.query(&outsider).await?.ids_after(None, 100).await?,
+        vec![1]
+    );
+    let rel_revoke = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::RelationshipRevoke,
+    )?;
+    rel_revoke
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::Relationship {
+                target: ResourceId::new(1),
+                subject: out_subject,
+                grant: false,
+            },
+            verify,
+        )
+        .await?;
+    let grant_admin = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::GrantAllow,
+    )?;
+    let FactChangeResult::Issued(grant) = grant_admin
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::IssueGrant {
+                target: ResourceId::new(6),
+                subject: out_subject,
+                terms: GrantTerms::allow(),
+            },
+            verify,
+        )
+        .await?
+    else {
+        panic!("expected grant")
+    };
+    let grant_revoke = DynamicFactAdministration::new(
+        admin_policy()?,
+        load_invoice().await?,
+        FactAdminAction::GrantRevoke,
+    )?;
+    assert!(
+        grant_revoke
+            .change(
+                &ctx,
+                ResourceId::new(6),
+                DynamicFactChange::RevokeGrant { id: ticket_grant },
+                verify
+            )
+            .await
+            .is_err()
+    );
+    grant_revoke
+        .change(
+            &ctx,
+            ResourceId::new(6),
+            DynamicFactChange::RevokeGrant { id: grant },
+            verify,
+        )
+        .await?;
+    assert_eq!(invoice.query(&outsider).await?.count().await?, 0);
     // Persisted facts must never reappear after an omitted/recreated object.
     invoice.change_role_permission(role, true).await?;
     invoice
@@ -5231,15 +5635,21 @@ async fn dynamic_permissions_equivalence() -> laravel::Result<()> {
     let old = invoice.query(&ctx).await?;
     assert!(
         registry
-            .publish(b, 2, 3, &[prepare_tickets()?])
+            .publish(b, 3, 4, &[prepare_tickets()?])
             .await
             .is_err()
     );
     assert_eq!(old.ids_after(None, 100).await?, vec![1, 5, 6]);
     registry
-        .publish_reset_permissions(b, 2, 3, &[prepare_tickets()?])
+        .publish_reset_permissions(b, 3, 4, &[prepare_tickets()?])
         .await?;
     assert_eq!(old.count().await?, 0);
+    assert!(
+        admin
+            .change(&ctx, ResourceId::new(6), change(), verify)
+            .await
+            .is_err()
+    );
     assert!(invoice.change_role_permission(role, false).await.is_err());
     assert!(
         invoice
@@ -5248,7 +5658,7 @@ async fn dynamic_permissions_equivalence() -> laravel::Result<()> {
             .is_err()
     );
     registry
-        .publish_reset_permissions(b, 3, 4, &[prepare()?, prepare_tickets()?])
+        .publish_reset_permissions(b, 4, 5, &[prepare()?, prepare_tickets()?])
         .await?;
     let fresh = registry
         .load::<CustomObject>(b, "invoices", "read", 8)

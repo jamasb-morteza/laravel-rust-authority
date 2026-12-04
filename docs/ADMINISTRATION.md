@@ -168,3 +168,13 @@ cardinality constraints, per-resource action separation, package-owned
 approval workflow and cross-identity real-person resolution. Durable
 administrative audit, denial audit and event integration belong to I06/I07.
 No independent security review or production-readiness claim.
+
+
+DynamicFactAdministration fixes a loaded object/ability/release and
+one FactAdminAction, separate administrative row policy and trusted
+scope verifier. It reuses the existing dynamic fact executor; no
+caller-selected dynamic permission or relation key. Exact anchor and
+record-specific targets are locked before final authorization, and
+direct self/held-role/self-grant edits rejected. Host indirect escalation,
+approval and attenuation checks still required. See
+DYNAMIC-PERMISSION-RETENTION.md.

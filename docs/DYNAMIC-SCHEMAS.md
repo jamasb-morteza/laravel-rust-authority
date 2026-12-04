@@ -218,20 +218,19 @@ loaded policy cannot mutate the next release.
 
 ### Release reset contract
 
-Dynamic permissions are release-local. Previous facts remain historical
-and inert; no implicit grant, role-permission, relationship or direct
-permission carry-forward, even for an unchanged manifest. In particular,
-a removed object recreated in a later release cannot recover an old
-permission. Ordinary publish rejects replacing a release containing
+Dynamic permissions are release-local and never implicitly carried
+forward. Ordinary publish rejects replacing a release containing
 dynamic permission entries. Trusted administrators must explicitly use
-publish_reset_permissions to replace it. That operation deactivates both
-old Allows **and old Denies**. Plan for that policy change before calling
-it: a new manifest's ABAC Allow can authorize even before new role facts
-are assigned. Do not retry a rejected publication automatically using
-the reset method. Explicit atomic fact migration/carry-forward, policy
-impact preview, and historical fact retention/compaction remain pending.
-RevisionStore::publish without manifests is a static-only release and
-disables all dynamic execution.
+publish_reset_permissions (deactivates old Allows AND Denies), or
+preview_retention followed by publish_retained for a complete snapshot
+with unchanged permission-bearing manifests and backing contracts.
+Retention preserves exact permission and grant IDs, all effects,
+relationships and validity windows, with an audited key transition and
+stale-revision rejection. Removed/reset objects cannot recover historical
+permission IDs. No automatic fallback to reset. See
+DYNAMIC-PERMISSION-RETENTION.md for the precise contract, preview and
+guarded DynamicFactAdministration. RevisionStore::publish without
+manifests is a static-only release and disables all dynamic execution.
 
 The backing storage ABI is now manifest2 with the fixed discriminator.
 Pre-release manifest1 rows are not silently reinterpreted; re-prepare
@@ -255,10 +254,10 @@ RBAC, ReBAC and GBAC, standalone and shared DB tenancy. No backing-table-wide
 permission catalog is attached. Dynamic field read/write rules and protected single-record updates are
 available through the same shared compiler and MutationPolicy (see
 FIELD-AUTHORIZATION.md). Dynamic field-specific permission catalogs,
-guarded dynamic fact administration, delegated dynamic grants,
-atomic fact migration, custom unbounded ability IDs, JSON/EAV,
+delegated dynamic grants, migration between changed manifests,
+custom unbounded ability IDs, JSON/EAV,
 physical schema provisioning, independent schema-version migration and
-impact analysis remain pending. The host chooses how to validate/approve
+full effective-access impact analysis remain pending. The host chooses how to validate/approve
 schema evolution and actual domain data migration. Parser grammar version
 is recorded in the backing contract; future format changes require explicit
 publication, not silent reinterpretation. Dedicated fuzz testing,

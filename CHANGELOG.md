@@ -77,3 +77,10 @@
   with final stored-state rechecks and exact affected-resource audit.
 - Single-use transaction-scoped AuthorizedUpdate permit reusing all
   configured guarded mutation checks, with final postcondition validation.
+
+
+- Explicit revision-fenced dynamic permission retention preview and
+  atomic release-key transition preserving exact permission/grant IDs,
+  role/direct effects, relationships and original validity/revocation.
+- Guarded dynamic fact administration on one exact published object,
+  logical ability and action, with shared trusted fact executor.

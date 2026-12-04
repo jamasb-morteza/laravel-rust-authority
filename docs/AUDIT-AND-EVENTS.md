@@ -122,3 +122,12 @@ Bulk envelopes include affected_resources (JSON array, max 64 resource
 alias/key pairs) on the same revision, excluding host field values.
 Rollback removes both the batch metadata and fact changes. The native
 event payload remains minimal and unchanged.
+
+
+Explicit dynamic retention preserves permission IDs and all dependent
+facts; the existing authority_permissions update audit records exact
+before/after release keys. Manifest publication and one revision commit
+in the same transaction. Guarded dynamic fact commands attribute the
+actual verified actor and administrative anchor, and actual target for
+record-specific issuance/relationship changes. No grant reissuance or
+new event feed.
