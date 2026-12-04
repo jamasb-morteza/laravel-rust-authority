@@ -258,3 +258,15 @@ integration scenarios run with the distributed feature enabled.
 No existing database or Redis is reset. Cross-machine failover,
 writer-outage chaos, dedicated load/stampede benchmarks and independent
 review remain open.
+
+
+## Bounded distributed stress baseline
+
+Run scripts/bench-distributed.py explicitly. Separate authenticated
+disposable PostgreSQL and Redis-compatible instances; concurrent
+point/batch/count/ReBAC/GBAC, manifest cache direct/warm/cold and
+same-key wave, pool exhaustion, concurrent revocation, durable
+consumer contention, real cache/writer stop and restart.
+Correctness checked per operation, no brittle timing assertions.
+DISTRIBUTED-BENCHMARK.md records one measured baseline, resource
+sampling limitations and remaining release-scale tests.

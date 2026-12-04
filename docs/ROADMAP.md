@@ -33,12 +33,12 @@ release; never reset a host database automatically.
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections, bounded field-aware search/sort/count/integer aggregates and sorted redacted pages | Grouped aggregates, global/full-text search, sorted keyset, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
-| G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, failover/stress/benchmarks |
+| G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, multi-host failover and larger optimized-build benchmarks |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Inspector/simulation, impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
 | J | No RLS claim | All RLS gates |
 | K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
-| L | Unit, compile-fail, real PG, strict lint, consumer smoke | Property/fuzz, Redis, stress/benchmarks, independent review, package/release |
+| L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
 
 ## AUTH-B09 — Polymorphic identities (P0)
 
@@ -461,3 +461,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   dead-letter/retention, independent security audit or exactly-once.
 - Next: distributed stress/benchmark and failure/failover testing
   (AUTH-G08/G09/L03/L07/L08), then operational inspector/diagnostics.
+
+
+## Distributed stress and benchmark baseline (2026-12-04)
+
+- AUTH-G08/G09/L03/L07/L08: standalone Linux harness owns disposable
+  authenticated PG/Redis-compatible servers; no existing service URLs.
+  Bounded 1/4/16/32 worker point, batch, count, ReBAC/GBAC and manifest
+  cache load tests with independent correctness assertions.
+- Four-connection pool exhaustion fails closed; 16-reader concurrent
+  Deny with 256 post-commit assertions; eight concurrent durable
+  consumers, 146 revisions in order; same-key cold-cache wave.
+- Actual Valkey stop/restart, authoritative fallback and native
+  cache recovery; actual PostgreSQL stop/restart with warm cache
+  fails closed and recovers against the same durable fixture.
+- Baseline recorded with throughput, p50/p95/p99 and sampled CPU/RSS
+  in DISTRIBUTED-BENCHMARK.md. Cache not faster for small manifest;
+  no default change. No new production code/dependency/migration.
+- Remaining: release-profile, larger representative graph/tenant
+  workload, sorted/search/aggregate workloads, repeated trials,
+  soak/open-loop, multi-host failover/partition and independent review.
+- Next: operational inspector, explanations, diagnostics and
+  policy impact/simulation (AUTH-I01/I02/I03/I05), then remaining
+  security, performance and release gates.

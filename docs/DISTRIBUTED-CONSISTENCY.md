@@ -212,3 +212,9 @@ Remaining: automatic queue/scheduler worker, configurable backoff/
 dead-letter and operational metrics, explicit retention/compaction
 policy, cross-machine/failover and multi-process load/stampede benchmarks,
 distributed compiled artifacts and independent security review.
+
+
+The subsequent bounded stress and real service restart fixture is
+documented in DISTRIBUTED-BENCHMARK.md. It validates the initial
+local failure-recovery contract without claiming multi-host failover
+or release-scale capacity. The manifest cache remains opt-in.

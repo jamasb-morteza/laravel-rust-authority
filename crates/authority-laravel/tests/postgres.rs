@@ -8011,3 +8011,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Ok(())
     }).await
 }
+
+#[cfg(feature = "distributed-cache")]
+#[path = "stress/mod.rs"]
+mod stress;

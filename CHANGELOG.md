@@ -97,3 +97,9 @@
   leases, fenced acknowledgement and crash recovery.
 - Ordinary authorization reads bypass stale ambient transaction
   snapshots; cross-process revocation regression.
+
+
+- Disposable distributed stress/fault benchmark runner with point,
+  batch, count, ReBAC/GBAC, cache load, pool exhaustion, concurrent
+  revocation, durable consumers and real service restart validation.
+- Recorded local throughput, latency and sampled process resources.

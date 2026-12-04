@@ -288,6 +288,15 @@ RevisionConsumer provides durable, leased, at-least-once delivery of
 committed revision envelopes. See
 [DISTRIBUTED-CONSISTENCY.md](docs/DISTRIBUTED-CONSISTENCY.md).
 
+## Distributed stress and benchmarks
+
+Run `scripts/bench-distributed.py` on Linux with PostgreSQL and a
+Redis-compatible server/client installed. It uses disposable services,
+checks authorization during load and outages, and reports throughput,
+latency and sampled CPU/RSS. See
+[DISTRIBUTED-BENCHMARK.md](docs/DISTRIBUTED-BENCHMARK.md) for the recorded
+baseline, fixture and limitations.
+
 ## Verification
 
 ~~~sh
