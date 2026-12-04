@@ -104,6 +104,11 @@ transitions, duties and audit. No generic mutation via Authorized, no
 arbitrary per-service SQL, no detached proof, and no dynamic-manifest
 specific proof wrapper yet. Resource row locks protect the resource
 during the scope; a separate optimistic domain-version column contract,
-operation-specific create/delete/bulk/transition proof capabilities,
+operation-specific create/delete/bulk proof capabilities,
 distributed stress/benchmarks and independent security review remain
 pending. No new dependency or migration.
+
+
+The separate consuming single-update permit now lives in
+PROTECTED-CRUD.md. It reuses MutationPolicy, including configured
+transition and duty checks, without extending this read-only proof.

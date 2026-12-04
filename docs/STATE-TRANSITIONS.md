@@ -101,9 +101,11 @@ workflow table, domain state machine, particular tenant or CRM model.
 Nullable transition attributes fail closed; heterogeneous identity slot
 comparisons involving NULL, transition-specific arithmetic, contextual
 old/new expressions over related rows, persisted/dynamic workflow
-definitions, creation/deletion/merge/bulk operations and mutation-specific
-transaction-branded authorization types remain pending. The separate read/service
-proof slice is described in AUTHORIZED-RESOURCE-TYPES.md.
+definitions and cross-record merge operations remain pending. Separate
+anchored creation, terminal deletion, atomic update/delete batches and
+consuming single-update permits are described in PROTECTED-CRUD.md;
+read proofs in AUTHORIZED-RESOURCE-TYPES.md. No create/delete transition
+pair or dynamic workflow claim.
 
 Host triggers, deferred triggers, direct SQL and all other business writes
 must preserve security-relevant invariants and follow the existing

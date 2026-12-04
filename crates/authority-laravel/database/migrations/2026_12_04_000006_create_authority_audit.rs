@@ -16,6 +16,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         target_type TEXT COLLATE "C",
         target_key TEXT COLLATE "C",
         correlation_id UUID,
+        affected_resources JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(affected_resources)='array' AND jsonb_array_length(affected_resources)<=64),
         occurred_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
         transaction_key TEXT NOT NULL DEFAULT pg_current_xact_id()::text,
         PRIMARY KEY (boundary_key,revision),

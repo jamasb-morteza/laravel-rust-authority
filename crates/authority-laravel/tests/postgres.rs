@@ -3182,7 +3182,374 @@ impl Resource for CompositeFile {
             name: "locked",
             kind: Kind::Boolean,
         },
+        Field {
+            name: "parent_id",
+            kind: Kind::Integer,
+        },
     ];
+}
+
+// Public CRUD seam: parent authorization, stored state and immutable
+// tenant-local resource identity must survive every mutation atomically.
+async fn protected_crud_equivalence() -> laravel::Result<()> {
+    use authority_laravel::{
+        AbilityMarker, AuthorizedMutationPolicy, CreatePolicy, DeletePolicy, FieldRule,
+    };
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let title = TypedField::<CompositeFile, &'static str>::new("title");
+    let locked = TypedField::<CompositeFile, bool>::new("locked");
+    let anchor = || {
+        authority.policy::<File>(
+            2,
+            Ability::View,
+            vec![Rule::allow(
+                Ability::View,
+                TypedField::<File, i64>::new("id").eq(8),
+            )],
+            4,
+        )
+    };
+    let conn = db::default_connection()?;
+    conn.query("ALTER TABLE authority_test_composite_files ADD COLUMN parent_id BIGINT")
+        .statement()
+        .await?;
+    let create = CreatePolicy::new(
+        anchor()?,
+        authority.policy::<CompositeFile>(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, !locked.eq(true))],
+            4,
+        )?,
+        vec![
+            FieldRule::new(
+                title,
+                vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            )?,
+            FieldRule::new(locked, vec![Rule::allow(Ability::Update, !locked.eq(true))])?,
+        ],
+    )?
+    .with_anchor_field(TypedField::<CompositeFile, i64>::new("parent_id"))?;
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: &AuthorizationContext| Ok(true);
+    let patch = |text: &str, closed| {
+        MutationPatch::new()
+            .set_text(title, text)?
+            .set(locked, closed)
+    };
+    let id = ResourceId::new(601);
+    assert!(
+        create
+            .create(
+                &ctx,
+                ResourceId::new(2),
+                id,
+                patch("denied", false)?,
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        create
+            .create(&ctx, ResourceId::new(8), id, patch("denied", true)?, verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        create
+            .create(
+                &ctx,
+                ResourceId::new(8),
+                id,
+                MutationPatch::new().set_text(title, "missing")?,
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        create
+            .create(
+                &ctx,
+                ResourceId::new(8),
+                id,
+                patch("denied", false)?,
+                async |_, _| Ok(false)
+            )
+            .await
+            .is_err()
+    );
+    create
+        .create(
+            &ctx,
+            ResourceId::new(8),
+            id,
+            patch("safe ' text", false)?,
+            verify,
+        )
+        .await?;
+    let row = || {
+        authority.policy::<CompositeFile>(
+            2,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )
+    };
+    let read = FieldReadPolicy::new(
+        row()?,
+        title,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("safe ' text".into())));
+    let parent = FieldReadPolicy::new(
+        row()?,
+        TypedField::<CompositeFile, i64>::new("parent_id"),
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    assert_eq!(parent.read(&ctx, id).await?, Some(Some(8)));
+    // A trusted database trigger may normalize values but must not redirect
+    // the authorized identity or parent. Both cases roll back the insert.
+    conn.query("CREATE FUNCTION authority_test_redirect_create() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.title='wrong parent' THEN NEW.parent_id=2; END IF;
+        IF NEW.title='wrong tenant' THEN NEW.tenant_id=2; END IF;
+        RETURN NEW; END $$").statement().await?;
+    conn.query("CREATE TRIGGER authority_test_redirect BEFORE INSERT ON authority_test_composite_files FOR EACH ROW EXECUTE FUNCTION authority_test_redirect_create()").statement().await?;
+    for text in ["wrong parent", "wrong tenant"] {
+        assert!(
+            create
+                .create(
+                    &ctx,
+                    ResourceId::new(8),
+                    ResourceId::new(604),
+                    patch(text, false)?,
+                    verify
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(read.read(&ctx, ResourceId::new(604)).await?, None);
+    conn.query("DROP TRIGGER authority_test_redirect ON authority_test_composite_files")
+        .statement()
+        .await?;
+    conn.query("DROP FUNCTION authority_test_redirect_create()")
+        .statement()
+        .await?;
+    conn.query("INSERT INTO authority_test_composite_files (tenant_id,id,title,locked) VALUES(2,601,'foreign',false)")
+        .statement()
+        .await?;
+    let next = ResourceId::new(602);
+    create
+        .create(
+            &ctx,
+            ResourceId::new(8),
+            next,
+            patch("next", false)?,
+            verify,
+        )
+        .await?;
+    let blocked = ResourceId::new(603);
+    conn.query("INSERT INTO authority_test_composite_files (tenant_id,id,title,locked) VALUES(1,603,'locked',true)")
+        .statement()
+        .await?;
+    let cat = PermissionCatalog::<CompositeFile>::new(vec![
+        Permission::new(Ability::View, "composite.crud").with_grants(),
+    ])
+    .unwrap();
+    authority.rbac(cat.clone()).provision(b).await?;
+    let grants = authority.grants(cat.clone());
+    let grant = grants
+        .issue(
+            b,
+            id,
+            Ability::View,
+            RelationshipSubject::principal(ctx.principal()),
+            GrantTerms::allow(),
+        )
+        .await?;
+    let delete = DeletePolicy::new(authority.policy::<CompositeFile>(
+        2,
+        Ability::Update,
+        vec![Rule::allow(Ability::Update, !locked.eq(true))],
+        4,
+    )?)?;
+    assert!(
+        delete
+            .delete_many(&ctx, &[id, blocked], verify)
+            .await
+            .is_err()
+    );
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("safe ' text".into())));
+    assert!(delete.delete_many(&ctx, &[id, id], verify).await.is_err());
+    assert!(delete.delete_many(&ctx, &[], verify).await.is_err());
+    assert!(
+        delete
+            .delete(&ctx, id, async |_, _| Ok(false))
+            .await
+            .is_err()
+    );
+    let oversized: Vec<_> = (700..765).map(ResourceId::new).collect();
+    assert!(delete.delete_many(&ctx, &oversized, verify).await.is_err());
+    let mutation = || {
+        MutationPolicy::new(
+            authority.policy::<CompositeFile>(
+                2,
+                Ability::Update,
+                vec![Rule::allow(Ability::Update, !locked.eq(true))],
+                4,
+            )?,
+            &["title"],
+            !locked.eq(true),
+        )
+    };
+    assert!(mutation()?.update_many(&ctx, vec![], verify).await.is_err());
+    let edit = |value: &str| MutationPatch::new().set_text(title, value);
+    assert!(
+        mutation()?
+            .update_many(
+                &ctx,
+                vec![(id, edit("rollback")?), (blocked, edit("denied")?)],
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("safe ' text".into())));
+    assert!(
+        mutation()?
+            .update_many(&ctx, vec![(id, edit("a")?), (id, edit("b")?)], verify)
+            .await
+            .is_err()
+    );
+    mutation()?
+        .update_many(
+            &ctx,
+            vec![(next, edit("second")?), (id, edit("first")?)],
+            verify,
+        )
+        .await?;
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("first".into())));
+    assert_eq!(read.read(&ctx, next).await?, Some(Some("second".into())));
+    conn.query("CREATE FUNCTION authority_test_cross_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.title='alter earlier' THEN UPDATE authority_test_composite_files SET locked=true WHERE tenant_id=1 AND id=601; END IF;
+        RETURN NEW; END $$").statement().await?;
+    conn.query("CREATE TRIGGER authority_test_cross_update BEFORE UPDATE ON authority_test_composite_files FOR EACH ROW EXECUTE FUNCTION authority_test_cross_update()").statement().await?;
+    assert!(
+        mutation()?
+            .update_many(
+                &ctx,
+                vec![(id, edit("rollback")?), (next, edit("alter earlier")?)],
+                verify
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("first".into())));
+    assert_eq!(read.read(&ctx, next).await?, Some(Some("second".into())));
+    conn.query("DROP TRIGGER authority_test_cross_update ON authority_test_composite_files")
+        .statement()
+        .await?;
+    conn.query("DROP FUNCTION authority_test_cross_update()")
+        .statement()
+        .await?;
+    let oversized = (700..765)
+        .map(|id| Ok((ResourceId::new(id), edit("too many")?)))
+        .collect::<laravel::Result<Vec<_>>>()?;
+    assert!(
+        mutation()?
+            .update_many(&ctx, oversized, verify)
+            .await
+            .is_err()
+    );
+    struct EditComposite;
+    impl AbilityMarker<CompositeFile> for EditComposite {
+        const ABILITY: Ability = Ability::Update;
+    }
+    struct ViewComposite;
+    impl AbilityMarker<CompositeFile> for ViewComposite {
+        const ABILITY: Ability = Ability::View;
+    }
+    assert!(AuthorizedMutationPolicy::<CompositeFile, ViewComposite>::new(mutation()?).is_err());
+    let proof = AuthorizedMutationPolicy::<CompositeFile, EditComposite>::new(mutation()?)?;
+    assert!(proof.run(&ctx, id, verify, async |_| Ok(())).await.is_err());
+    assert!(
+        proof
+            .run(&ctx, blocked, verify, async |_| -> laravel::Result<()> {
+                panic!("denied mutation callback")
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        proof
+            .run(&ctx, id, verify, async |permit| {
+                assert_eq!(permit.id().value(), 601);
+                permit.apply(edit("rolled back")?).await?;
+                Err(laravel::abort_with(403, "callback rejected"))
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("first".into())));
+    assert!(
+        proof
+            .run(&ctx, id, verify, async |permit| {
+                assert!(
+                    permit
+                        .apply(MutationPatch::new().set(locked, true)?)
+                        .await
+                        .is_err()
+                );
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("first".into())));
+    proof
+        .run(&ctx, id, verify, async |permit| {
+            permit.apply(edit("proof")?).await
+        })
+        .await?;
+    assert_eq!(read.read(&ctx, id).await?, Some(Some("proof".into())));
+    let old = row()?.query(&ctx).await?;
+    delete.delete_many(&ctx, &[next, id], verify).await?;
+    assert_eq!(old.count().await?, 0);
+    assert_eq!(read.read(&ctx, id).await?, None);
+    assert_eq!(read.read(&ctx, next).await?, None);
+    assert!(grants.revoke(b, grant).await.is_err());
+    assert!(
+        create
+            .create(&ctx, ResourceId::new(8), id, patch("reuse", false)?, verify)
+            .await
+            .is_err()
+    );
+    let foreign = verified_context(boundary(2_i64), principal(boundary(2_i64), 7_i64)).await?;
+    let foreign_read = FieldReadPolicy::new(
+        authority.policy::<CompositeFile>(
+            1,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        title,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+    )?;
+    assert_eq!(
+        foreign_read.read(&foreign, id).await?,
+        Some(Some("foreign".into()))
+    );
+    let events = authority.audit().events_after(b, 0, 500).await?;
+    for action in ["resources_updated", "resources_deleted"] {
+        let event = events.iter().find(|e| e.action == action).unwrap();
+        assert!(event.affected_resources.contains("i64:601"));
+        assert!(event.affected_resources.contains("i64:602"));
+        assert!(!event.affected_resources.contains("first"));
+    }
+    Ok(())
 }
 
 async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
@@ -5929,6 +6296,61 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
             .await
             .is_err()
     );
+    // Standalone UUID resource, native bigint anchor.
+    let alias = TypedField::<StandaloneAssignment, &'static str>::new("assignee_type");
+    let create = authority_laravel::CreatePolicy::new(
+        authority.policy::<StandaloneTeam>(
+            1,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::related("member"))],
+            4,
+        )?,
+        authority.policy::<StandaloneAssignment>(
+            1,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, alias.eq("team"))],
+            4,
+        )?,
+        vec![authority_laravel::FieldRule::new(
+            alias,
+            vec![Rule::allow(Ability::Update, alias.eq("team"))],
+        )?],
+    )?
+    .with_anchor_field(TypedField::<StandaloneAssignment, i64>::new(
+        "assignee_bigint",
+    ))?;
+    let fresh = ResourceId::new(Uuid::from_u128(122));
+    let verify_crud = async |_: &mut db::AnyTransaction<'_>, _: &AuthorizationContext| Ok(true);
+    create
+        .create(
+            &ctx,
+            ResourceId::new(1),
+            fresh,
+            MutationPatch::new().set(alias, "team")?,
+            verify_crud,
+        )
+        .await?;
+    assert!(read.query(&ctx).await?.contains(fresh).await?);
+    let delete = authority_laravel::DeletePolicy::new(authority.policy::<StandaloneAssignment>(
+        1,
+        Ability::Update,
+        vec![Rule::allow(Ability::Update, alias.eq("team"))],
+        4,
+    )?)?;
+    delete.delete(&ctx, fresh, verify_crud).await?;
+    assert!(!read.query(&ctx).await?.contains(fresh).await?);
+    assert!(
+        create
+            .create(
+                &ctx,
+                ResourceId::new(1),
+                fresh,
+                MutationPatch::new().set(alias, "team")?,
+                verify_crud
+            )
+            .await
+            .is_err()
+    );
     let old = read.query(&ctx).await?;
     rel.revoke(b, RelationshipSubject::principal(actor), "member", team)
         .await?;
@@ -6291,6 +6713,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(mutation_and_scope_equivalence()).await?;
         Box::pin(workflow_transition_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;
+        Box::pin(protected_crud_equivalence()).await?;
         Box::pin(dynamic_duties()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_schema_equivalence()).await?;

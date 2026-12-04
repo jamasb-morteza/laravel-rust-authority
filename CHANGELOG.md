@@ -70,3 +70,10 @@
 - Ability-specific transaction-branded Authorized resource service scopes
   with higher-ranked callback, shared writer locks, live row/field checks,
   expiry and revocation serialization; no detached proof or raw transaction.
+
+
+- Anchored typed resource creation, authorized terminal deletion with
+  shared identity/fact cleanup, bounded atomic update/delete batches
+  with final stored-state rechecks and exact affected-resource audit.
+- Single-use transaction-scoped AuthorizedUpdate permit reusing all
+  configured guarded mutation checks, with final postcondition validation.

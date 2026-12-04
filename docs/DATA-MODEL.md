@@ -64,7 +64,9 @@ Policy publication revokes delegated children; root grants remain.
 
 authority_audit_events: primary key (boundary_key,revision), operation,
 policy version, database timestamp, optional typed actor/approver/resource,
-correlation UUID and internal transaction identity. No FK to live facts.
+correlation UUID and internal transaction identity. Bounded affected_resources
+JSONB array (up to 64 typed resource IDs) for bulk update/delete.
+No FK to live facts.
 authority_audit_changes: identity ID, composite event FK, fact table,
 operation and allowlisted before/after JSONB. Trigger capture is restricted
 to authoritative security facts and requires the current transaction's
@@ -113,3 +115,9 @@ within the existing boundary/backing resource namespace. Generated
 terminal relation names use dynamic-<permission_id>. Historical facts
 remain inert outside their release and retain audit lineage; explicit
 retention/compaction remains pending. No new table.
+
+
+Protected CRUD reuses the same fact cleanup, lifecycle tombstones and
+audit envelope. Anchored creation records its exact target; batch
+update/delete records typed affected IDs only. The six initial migration
+files remain canonical; no legacy migration or parallel schema.

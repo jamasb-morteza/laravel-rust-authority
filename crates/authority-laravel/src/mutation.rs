@@ -40,7 +40,7 @@ use std::{
 /// # }
 /// ```
 pub struct MutationPatch<R: Resource> {
-    values: BTreeMap<&'static str, db::Value<'static>>,
+    pub(crate) values: BTreeMap<&'static str, db::Value<'static>>,
     marker: PhantomData<fn() -> R>,
 }
 
@@ -237,29 +237,12 @@ impl<R: Resource> MutationPolicy<R> {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
     {
-        if patch.values.is_empty() || !patch.values.keys().all(|name| self.writable.contains(name))
-        {
-            return Err(abort_with(403, "Mutation fields are not authorized"));
-        }
         let authority = self.before.authority();
         let boundary = context.boundary();
         let connection = authority.connection(boundary)?;
-        let before = self.before.bind(context)?;
-        let after = self
-            .after
-            .bind_authorization(context, self.before.ability())
-            .map_err(|_| abort_with(403, "Invalid mutation context"))?;
-        let mut field_guard: db::Condition = db::expr(true).into();
-        if let Some(rules) = &self.field_rules {
-            for name in patch.values.keys() {
-                let rule = rules
-                    .get(name)
-                    .ok_or_else(|| abort_with(403, "Mutation field denied"))?;
-                field_guard &= rule.condition(&self.before, context, &connection)?;
-            }
-        }
+        self.before.bind(context)?;
         let version = self.before.version();
-        let audit_action = if target.is_some() {
+        let action = if target.is_some() {
             "resource_assigned"
         } else if self.transition.is_some() {
             "resource_transitioned"
@@ -271,7 +254,7 @@ impl<R: Resource> MutationPolicy<R> {
             .mutate_recorded(
                 boundary,
                 crate::audit::AuditMeta::guarded(
-                    audit_action,
+                    action,
                     context.actor(),
                     Some((R::AUTHORITY_KEY, id.value().revision_key())),
                 ),
@@ -280,104 +263,408 @@ impl<R: Resource> MutationPolicy<R> {
                     if !verify_actor(tx, context).await? {
                         return Err(abort_with(403, "Actor is not currently authorized"));
                     }
-                    let fence = self.before.fence(&connection, context, revision);
-                    let authorized = connection
+                    let scope = UpdateScope {
+                        context,
+                        connection: &connection,
+                        revision,
+                    };
+                    self.execute_one(tx, &scope, id, patch, target)
+                        .await
+                        .map(|_| ())
+                },
+            )
+            .await
+    }
+
+    /// Atomic, bounded updates of exact IDs with independent typed patches.
+    /// Each row uses the same pre/post, field, transition and duty checks as
+    /// a single update. A failure rolls back every row, fact and audit event.
+    pub async fn update_many<F>(
+        &self,
+        context: &AuthorizationContext,
+        updates: Vec<(ResourceId<R>, MutationPatch<R>)>,
+        verify: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(&mut AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
+    {
+        if updates.is_empty() || updates.len() > 64 {
+            return Err(abort_with(422, "Invalid update batch size"));
+        }
+        let mut ordered = BTreeMap::new();
+        for (id, patch) in updates {
+            if ordered
+                .insert(id.value().revision_key(), (id, patch))
+                .is_some()
+            {
+                return Err(abort_with(422, "Duplicate update resource"));
+            }
+        }
+        let authority = self.before.authority();
+        let boundary = context.boundary();
+        let connection = authority.connection(boundary)?;
+        self.before.bind(context)?;
+        let version = self.before.version();
+        authority
+            .revisions()
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::guarded("resources_updated", context.actor(), None),
+                async |tx| {
+                    let revision = current_revision(tx, boundary, version).await?;
+                    crate::lifecycle::require_live_context(tx, context).await?;
+                    if !verify(tx, context).await? {
+                        return Err(abort_with(403, "Actor is not currently authorized"));
+                    }
+                    let scope = UpdateScope {
+                        context,
+                        connection: &connection,
+                        revision,
+                    };
+                    let mut postconditions = Vec::with_capacity(ordered.len());
+                    for (id, patch) in ordered.into_values() {
+                        postconditions.push(self.execute_one(tx, &scope, id, patch, None).await?);
+                        crate::audit::record_batch_resource(
+                            tx,
+                            boundary,
+                            R::AUTHORITY_KEY,
+                            &id.value().revision_key(),
+                        )
+                        .await?;
+                    }
+                    // Later statements/triggers must not invalidate an
+                    // earlier member's stored-state or field constraints.
+                    for post in postconditions {
+                        self.check_post(tx, &post).await?;
+                    }
+                    crate::lifecycle::require_live_context(tx, context).await?;
+                    Ok(())
+                },
+            )
+            .await
+    }
+
+    async fn execute_one(
+        &self,
+        tx: &mut AnyTransaction<'_>,
+        scope: &UpdateScope<'_>,
+        id: ResourceId<R>,
+        patch: MutationPatch<R>,
+        target: Option<TargetGuard>,
+    ) -> laravel::Result<UpdatePost> {
+        let UpdateScope {
+            context,
+            connection,
+            revision,
+        } = *scope;
+        let boundary = context.boundary();
+        if patch.values.is_empty() || !patch.values.keys().all(|name| self.writable.contains(name))
+        {
+            return Err(abort_with(403, "Mutation fields are not authorized"));
+        }
+        let before = self.before.bind(context)?;
+        let after = self
+            .after
+            .bind_authorization(context, self.before.ability())
+            .map_err(|_| abort_with(403, "Invalid mutation context"))?;
+        let mut field_guard: db::Condition = db::expr(true).into();
+        if let Some(rules) = &self.field_rules {
+            for name in patch.values.keys() {
+                let rule = rules
+                    .get(name)
+                    .ok_or_else(|| abort_with(403, "Mutation field denied"))?;
+                field_guard &= rule.condition(&self.before, context, connection)?;
+            }
+        }
+        let fence = self.before.fence(connection, context, revision);
+        let authorized = connection
+            .table(R::TABLE)
+            .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+            .filter(lower(connection, before.predicate()) & fence.clone() & field_guard.clone())
+            .select([R::ID_FIELD]);
+        // Builder's validated compiler produces quoted identifiers and native
+        // placeholders; execute it on the transaction, not its pool.
+        let lock_sql = authorized.clone().lock_for_update().to_sql()?;
+        if execute_select(tx, &lock_sql).await?.len() != 1 {
+            return Err(abort_with(404, "Resource not found"));
+        }
+        crate::duties::check(tx, boundary, context.actor(), id, self.duty.as_ref()).await?;
+        if let Some(target) = &target {
+            require_identity(tx, boundary, target.identity, Eligibility::Object).await?;
+            // Lock the actual authorized destination, then check again
+            // after waiting for any concurrent domain row transaction.
+            if execute_select(tx, &target.lock).await?.len() != 1
+                || execute_select(tx, &target.check).await?.len() != 1
+            {
+                return Err(abort_with(403, "Assignment target not authorized"));
+            }
+        }
+
+        // Read only the required fields, AFTER the source lock
+        // and any target lock wait. Do not trust client old state.
+        let old_snapshot = if let Some(constraint) = &self.transition {
+            let sql = authorized
+                .clone()
+                .select(
+                    constraint
+                        .required_fields()
+                        .map(|(name, _)| name)
+                        .collect::<Vec<_>>(),
+                )
+                .to_sql()?;
+            let before_snapshot = read_snapshot(tx, &sql, constraint).await?;
+            let proposed = proposed_snapshot(&before_snapshot, &patch, constraint)?;
+            if !constraint.allows(&before_snapshot, &proposed) {
+                return Err(abort_with(403, "Proposed state transition denied"));
+            }
+            Some(before_snapshot)
+        } else {
+            None
+        };
+
+        // Re-evaluate every permission including grant statement-time expiry
+        // after any lock wait, in the same statement that changes the row.
+        // In shared-database tenancy, a domain ID need only be unique
+        // inside its tenant. Match both native key columns in the UPDATE.
+        let (target_key, pre_sql) = match R::TENANT_FIELD {
+            Some(tenant) => (
+                format!("(\"{}\", \"{}\")", R::ID_FIELD, tenant),
+                authorized.select([R::ID_FIELD, tenant]).to_sql()?,
+            ),
+            None => (format!("\"{}\"", R::ID_FIELD), authorized.to_sql()?),
+        };
+        if execute_patch::<R>(tx, &target_key, &pre_sql, patch).await? != 1 {
+            return Err(abort_with(404, "Resource not found"));
+        }
+        let post_sql = connection
+            .table(R::TABLE)
+            .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
+            .filter(lower(connection, after.predicate()) & fence & field_guard)
+            .filter(target.as_ref().map(|guard| guard.expected.clone()))
+            .select(if let Some(constraint) = &self.transition {
+                constraint
+                    .required_fields()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>()
+            } else {
+                vec![R::ID_FIELD]
+            })
+            .to_sql()?;
+        let post = UpdatePost {
+            sql: post_sql,
+            old: old_snapshot,
+        };
+        self.check_post(tx, &post).await?;
+        if let Some(target) = &target {
+            if execute_select(tx, &target.check).await?.len() != 1 {
+                return Err(abort_with(403, "Assignment target authorization changed"));
+            }
+            crate::audit::record_target(tx, boundary, target.identity).await?;
+        }
+        if let Some(action) = &self.duty {
+            crate::duties::record(tx, boundary, context.actor(), id, action, revision).await?;
+        }
+        Ok(post)
+    }
+
+    async fn check_post(
+        &self,
+        tx: &mut AnyTransaction<'_>,
+        post: &UpdatePost,
+    ) -> laravel::Result<()> {
+        if let (Some(constraint), Some(old)) = (&self.transition, &post.old) {
+            let stored = read_snapshot(tx, &post.sql, constraint).await?;
+            if !constraint.allows(old, &stored) {
+                return Err(abort_with(403, "Stored state transition denied"));
+            }
+        } else if execute_select(tx, &post.sql).await?.len() != 1 {
+            return Err(abort_with(403, "Mutation postcondition rejected"));
+        }
+        Ok(())
+    }
+}
+
+struct UpdatePost {
+    sql: db::Sql,
+    old: Option<TransitionSnapshot>,
+}
+
+struct UpdateScope<'a> {
+    context: &'a AuthorizationContext,
+    connection: &'a db::AnyConnection,
+    revision: i64,
+}
+
+/// A single-use update capability. Only the exact configured mutation
+/// policy can issue it. Applying it consumes it and runs the normal
+/// transactional field/transition/postcondition checks.
+///
+/// ```compile_fail
+/// use authority_core::Resource;
+/// use authority_laravel::{AbilityMarker,AuthorizedUpdate,MutationPatch};
+/// async fn twice<R:Resource,M:AbilityMarker<R>>(permit:AuthorizedUpdate<'_,'_,R,M>,a:MutationPatch<R>,b:MutationPatch<R>) {
+///     permit.apply(a).await.unwrap();
+///     permit.apply(b).await.unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use authority_core::Resource;
+/// use authority_laravel::{AbilityMarker,AuthorizedUpdate};
+/// fn wrong<R:Resource,A:AbilityMarker<R>,B:AbilityMarker<R>>(permit:AuthorizedUpdate<'_,'_,R,A>){
+///     fn sensitive<R:Resource,B:AbilityMarker<R>>(_:AuthorizedUpdate<'_,'_,R,B>) {}
+///     sensitive::<R,B>(permit);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use authority_core::Resource;
+/// use authority_laravel::{AbilityMarker,AuthorizedUpdate};
+/// fn forge<R:Resource,M:AbilityMarker<R>>() {
+///     let _=AuthorizedUpdate::<R,M>::new();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use authority_core::{AuthorizationContext,Resource,ResourceId};
+/// use authority_laravel::{AbilityMarker,AuthorizedMutationPolicy};
+/// async fn escape<R:Resource,M:AbilityMarker<R>>(policy:&AuthorizedMutationPolicy<R,M>,ctx:&AuthorizationContext,id:ResourceId<R>){
+///     let mut escaped=None;
+///     policy.run(ctx,id,async |_,_|Ok(true),async |permit|{escaped=Some(permit);Ok(())}).await.unwrap();
+/// }
+/// ```
+pub struct AuthorizedUpdate<'scope, 'conn, R: Resource, M: crate::AbilityMarker<R>> {
+    tx: &'scope mut AnyTransaction<'conn>,
+    policy: &'scope MutationPolicy<R>,
+    scope: UpdateScope<'scope>,
+    id: ResourceId<R>,
+    applied: &'scope mut Option<UpdatePost>,
+    marker: PhantomData<fn(&'scope mut M) -> &'scope mut M>,
+}
+impl<R: Resource, M: crate::AbilityMarker<R>> AuthorizedUpdate<'_, '_, R, M> {
+    pub fn id(&self) -> ResourceId<R> {
+        self.id
+    }
+    pub fn context(&self) -> &AuthorizationContext {
+        self.scope.context
+    }
+    pub fn revision(&self) -> i64 {
+        self.scope.revision
+    }
+    pub fn policy_version(&self) -> i64 {
+        self.policy.before.version()
+    }
+    pub async fn apply(self, patch: MutationPatch<R>) -> laravel::Result<()> {
+        *self.applied = Some(
+            self.policy
+                .execute_one(self.tx, &self.scope, self.id, patch, None)
+                .await?,
+        );
+        Ok(())
+    }
+}
+
+/// Ability-branded protected update. The callback must consume exactly
+/// one permit successfully. Ignoring a permit or swallowing an apply
+/// error aborts the transaction. No arbitrary SQL or raw model access.
+pub struct AuthorizedMutationPolicy<R: Resource, M: crate::AbilityMarker<R>> {
+    policy: MutationPolicy<R>,
+    marker: PhantomData<fn() -> M>,
+}
+impl<R: Resource, M: crate::AbilityMarker<R>> AuthorizedMutationPolicy<R, M> {
+    pub fn new(policy: MutationPolicy<R>) -> laravel::Result<Self> {
+        if policy.before.ability() != M::ABILITY {
+            return Err(abort_with(422, "Mutation ability marker mismatch"));
+        }
+        Ok(Self {
+            policy,
+            marker: PhantomData,
+        })
+    }
+
+    /// Trusted service callback; no external effects, nested authorization
+    /// transactions or domain writes other than the permit's apply().
+    pub async fn run<V, F>(
+        &self,
+        context: &AuthorizationContext,
+        id: ResourceId<R>,
+        verify: V,
+        service: F,
+    ) -> laravel::Result<()>
+    where
+        V: AsyncFnOnce(&mut AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
+        F: for<'scope, 'conn> AsyncFnOnce(
+            AuthorizedUpdate<'scope, 'conn, R, M>,
+        ) -> laravel::Result<()>,
+    {
+        let before = &self.policy.before;
+        let authority = before.authority();
+        let boundary = context.boundary();
+        let connection = authority.connection(boundary)?;
+        let plan = before.bind(context)?;
+        let version = before.version();
+        let action = if self.policy.transition.is_some() {
+            "resource_transitioned"
+        } else {
+            "resource_updated"
+        };
+        authority
+            .revisions()
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::guarded(
+                    action,
+                    context.actor(),
+                    Some((R::AUTHORITY_KEY, id.value().revision_key())),
+                ),
+                async |tx| {
+                    let revision = current_revision(tx, boundary, version).await?;
+                    crate::lifecycle::require_live_context(tx, context).await?;
+                    if !verify(tx, context).await? {
+                        return Err(abort_with(403, "Actor is not currently authorized"));
+                    }
+                    let row = connection
                         .table(R::TABLE)
                         .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
                         .filter(
-                            lower(&connection, before.predicate())
-                                & fence.clone()
-                                & field_guard.clone(),
+                            lower(&connection, plan.predicate())
+                                & before.fence(&connection, context, revision),
                         )
                         .select([R::ID_FIELD]);
-                    // Builder's validated compiler produces quoted identifiers and native
-                    // placeholders; execute it on the transaction, not its pool.
-                    let lock_sql = authorized.clone().lock_for_update().to_sql()?;
-                    if execute_select(tx, &lock_sql).await?.len() != 1 {
+                    if execute_select(tx, &row.clone().lock_for_update().to_sql()?)
+                        .await?
+                        .len()
+                        != 1
+                        || execute_select(tx, &row.to_sql()?).await?.len() != 1
+                    {
                         return Err(abort_with(404, "Resource not found"));
                     }
-                    crate::duties::check(tx, boundary, context.actor(), id, self.duty.as_ref())
-                        .await?;
-                    if let Some(target) = &target {
-                        require_identity(tx, boundary, target.identity, Eligibility::Object)
-                            .await?;
-                        // Lock the actual authorized destination, then check again
-                        // after waiting for any concurrent domain row transaction.
-                        if execute_select(tx, &target.lock).await?.len() != 1
-                            || execute_select(tx, &target.check).await?.len() != 1
-                        {
-                            return Err(abort_with(403, "Assignment target not authorized"));
-                        }
-                    }
-
-                    // Read only the required fields, AFTER the source lock
-                    // and any target lock wait. Do not trust client old state.
-                    let old_snapshot = if let Some(constraint) = &self.transition {
-                        let sql = authorized
-                            .clone()
-                            .select(
-                                constraint
-                                    .required_fields()
-                                    .map(|(name, _)| name)
-                                    .collect::<Vec<_>>(),
-                            )
-                            .to_sql()?;
-                        let before_snapshot = read_snapshot(tx, &sql, constraint).await?;
-                        let proposed = proposed_snapshot(&before_snapshot, &patch, constraint)?;
-                        if !constraint.allows(&before_snapshot, &proposed) {
-                            return Err(abort_with(403, "Proposed state transition denied"));
-                        }
-                        Some(before_snapshot)
-                    } else {
-                        None
-                    };
-
-                    // Re-evaluate every permission including grant statement-time expiry
-                    // after any lock wait, in the same statement that changes the row.
-                    // In shared-database tenancy, a domain ID need only be unique
-                    // inside its tenant. Match both native key columns in the UPDATE.
-                    let (target_key, pre_sql) = match R::TENANT_FIELD {
-                        Some(tenant) => (
-                            format!("(\"{}\", \"{}\")", R::ID_FIELD, tenant),
-                            authorized.select([R::ID_FIELD, tenant]).to_sql()?,
-                        ),
-                        None => (format!("\"{}\"", R::ID_FIELD), authorized.to_sql()?),
-                    };
-                    if execute_patch::<R>(tx, &target_key, &pre_sql, patch).await? != 1 {
-                        return Err(abort_with(404, "Resource not found"));
-                    }
-                    let post_sql = connection
-                        .table(R::TABLE)
-                        .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-                        .filter(lower(&connection, after.predicate()) & fence & field_guard)
-                        .filter(target.as_ref().map(|guard| guard.expected.clone()))
-                        .select(if let Some(constraint) = &self.transition {
-                            constraint
-                                .required_fields()
-                                .map(|(name, _)| name)
-                                .collect::<Vec<_>>()
-                        } else {
-                            vec![R::ID_FIELD]
-                        })
-                        .to_sql()?;
-                    if let (Some(constraint), Some(old)) = (&self.transition, &old_snapshot) {
-                        let stored = read_snapshot(tx, &post_sql, constraint).await?;
-                        if !constraint.allows(old, &stored) {
-                            return Err(abort_with(403, "Stored state transition denied"));
-                        }
-                    } else if execute_select(tx, &post_sql).await?.len() != 1 {
-                        return Err(abort_with(403, "Mutation postcondition rejected"));
-                    }
-                    if let Some(target) = &target {
-                        if execute_select(tx, &target.check).await?.len() != 1 {
-                            return Err(abort_with(403, "Assignment target authorization changed"));
-                        }
-                        crate::audit::record_target(tx, boundary, target.identity).await?;
-                    }
-                    if let Some(action) = &self.duty {
-                        crate::duties::record(tx, boundary, context.actor(), id, action, revision)
-                            .await?;
-                    }
+                    crate::duties::check(
+                        tx,
+                        boundary,
+                        context.actor(),
+                        id,
+                        self.policy.duty.as_ref(),
+                    )
+                    .await?;
+                    let mut applied = None;
+                    Box::pin(service(AuthorizedUpdate {
+                        tx,
+                        policy: &self.policy,
+                        scope: UpdateScope {
+                            context,
+                            connection: &connection,
+                            revision,
+                        },
+                        id,
+                        applied: &mut applied,
+                        marker: PhantomData,
+                    }))
+                    .await?;
+                    let post = applied
+                        .ok_or_else(|| abort_with(403, "Mutation permit was not applied"))?;
+                    self.policy.check_post(tx, &post).await?;
+                    crate::lifecycle::require_live_context(tx, context).await?;
                     Ok(())
                 },
             )

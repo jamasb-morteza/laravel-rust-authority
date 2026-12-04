@@ -31,6 +31,12 @@ struct Document;
 enum Ability {
     View,
     Assign,
+    #[cfg(feature = "laravel")]
+    Create,
+    #[cfg(feature = "laravel")]
+    Delete,
+    #[cfg(feature = "laravel")]
+    Edit,
 }
 #[cfg(feature = "dynamic-policy")]
 impl DynamicResource for Document {
@@ -77,6 +83,13 @@ struct ViewDocument;
 #[cfg(feature = "laravel")]
 impl AbilityMarker<Document> for ViewDocument {
     const ABILITY: Ability = Ability::View;
+}
+
+#[cfg(feature = "laravel")]
+struct EditDocument;
+#[cfg(feature = "laravel")]
+impl AbilityMarker<Document> for EditDocument {
+    const ABILITY: Ability = Ability::Edit;
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -177,6 +190,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ],
         )
         .map_err(|e| format!("{e:?}"))?;
+        // A separate capability to create inside an authorized team.
+        // Host allocates a fresh ID, verifies actor/target membership and
+        // defines the team ownership discriminator and domain defaults.
+        let owner_type = TypedField::<Document, &'static str>::new("owner_type");
+        let _create = CreatePolicy::new(
+            authority
+                .policy::<Team>(
+                    1,
+                    Ability::Create,
+                    vec![Rule::allow(
+                        Ability::Create,
+                        TypedExpr::related("create_documents"),
+                    )],
+                    64,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            authority
+                .policy::<Document>(
+                    1,
+                    Ability::Create,
+                    vec![Rule::allow(
+                        Ability::Create,
+                        owner_type.eq("team").and(!locked.eq(true)),
+                    )],
+                    64,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            vec![
+                FieldRule::new(
+                    owner_type,
+                    vec![Rule::allow(Ability::Create, owner_type.eq("team"))],
+                )
+                .map_err(|e| format!("{e:?}"))?,
+                FieldRule::new(locked, vec![Rule::allow(Ability::Create, !locked.eq(true))])
+                    .map_err(|e| format!("{e:?}"))?,
+            ],
+        )
+        .and_then(|policy| policy.with_anchor_field(TypedField::<Document, i64>::new("owner_id")))
+        .map_err(|e| format!("{e:?}"))?;
+        let _delete = DeletePolicy::new(
+            authority
+                .policy::<Document>(
+                    1,
+                    Ability::Delete,
+                    vec![Rule::allow(
+                        Ability::Delete,
+                        owner.eq_principal().and(!locked.eq(true)),
+                    )],
+                    64,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let edit = MutationPolicy::new(
+            authority
+                .policy::<Document>(
+                    1,
+                    Ability::Edit,
+                    vec![Rule::allow(Ability::Edit, owner.eq_principal())],
+                    64,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            &["locked"],
+            owner.eq_principal(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let _edit = AuthorizedMutationPolicy::<Document, EditDocument>::new(edit)
+            .map_err(|e| format!("{e:?}"))?;
         let _provider = AuthorityServiceProvider::new(authority.clone());
         let catalog = PermissionCatalog::<Document>::new(vec![
             Permission::new(Ability::View, "documents.view")

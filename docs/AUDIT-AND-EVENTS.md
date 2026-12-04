@@ -113,3 +113,12 @@ Dynamic schema publication emits dynamic_schemas_published and allowlisted
 manifest metadata (resource type, object key, policy version, publication
 revision). Source and backing contract are deliberately not copied into
 audit snapshots. History remains in the immutable schema registry.
+
+
+Protected creation records resource_created with the exact anchor target.
+Terminal deletion records resource_deleted; multi-delete records
+resources_deleted. Bounded update_many records resources_updated.
+Bulk envelopes include affected_resources (JSON array, max 64 resource
+alias/key pairs) on the same revision, excluding host field values.
+Rollback removes both the batch metadata and fact changes. The native
+event payload remains minimal and unchanged.

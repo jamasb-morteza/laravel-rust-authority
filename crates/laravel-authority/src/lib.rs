@@ -4,8 +4,9 @@ pub use authority_core::*;
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{
     AbilityMarker, AuditChange, AuditEvent, AuditStore, Authority, AuthorityServiceProvider,
-    AuthorizationRevisionChanged, Authorized, AuthorizedPolicy, AuthorizedQuery, DelegationDepth,
-    DelegationRequest, DutyAction, DutyStore, FactAdminAction, FactAdministration, FactChange,
+    AuthorizationRevisionChanged, Authorized, AuthorizedMutationPolicy, AuthorizedPolicy,
+    AuthorizedQuery, AuthorizedUpdate, CreatePolicy, DelegationDepth, DelegationRequest,
+    DeletePolicy, DutyAction, DutyStore, FactAdminAction, FactAdministration, FactChange,
     FactChangeResult, FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, GrantId,
     GrantStore, GrantTerms, IdentityLifecycle, MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH,
     MutationPatch, MutationPolicy, ProjectedRow, RbacStore, ReadableAttribute, RelationshipStore,

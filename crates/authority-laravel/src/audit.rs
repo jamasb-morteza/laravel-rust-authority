@@ -24,6 +24,7 @@ pub struct AuditEvent {
     pub target_type: Option<String>,
     pub target_key: Option<String>,
     pub correlation_id: Option<Uuid>,
+    pub affected_resources: String,
     pub occurred_at: Timestamp,
 }
 
@@ -76,7 +77,7 @@ impl AuditStore {
         db::query!(
             conn,
             "SELECT boundary_key,revision,policy_version,action,actor_type,actor_key,
-            approver_type,approver_key,resource_type,resource_key,target_type,target_key,correlation_id,occurred_at
+            approver_type,approver_key,resource_type,resource_key,target_type,target_key,correlation_id,affected_resources::text AS affected_resources,occurred_at
             FROM authority_audit_events WHERE boundary_key={key} AND revision>{after}
             ORDER BY revision LIMIT {limit}"
         )
@@ -218,6 +219,25 @@ pub(crate) async fn record_target(
     .await?;
     if updated != 1 {
         return Err(abort_with(503, "Audit event unavailable"));
+    }
+    Ok(())
+}
+
+/// Record exact IDs for bounded bulk operations, without domain values.
+pub(crate) async fn record_batch_resource(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    resource_type: &str,
+    resource_key: &str,
+) -> laravel::Result<()> {
+    let key = boundary.key();
+    let updated=db::query!(tx,"UPDATE authority_audit_events e
+        SET affected_resources=e.affected_resources || jsonb_build_array(jsonb_build_object('type',{resource_type}::text,'key',{resource_key}::text))
+        FROM authority_boundaries b WHERE b.boundary_key={key} AND e.boundary_key=b.boundary_key
+          AND e.revision=b.revision AND e.transaction_key=pg_current_xact_id()::text
+          AND jsonb_array_length(e.affected_resources)<64").update().await?;
+    if updated != 1 {
+        return Err(abort_with(503, "Batch audit event unavailable"));
     }
     Ok(())
 }

@@ -174,3 +174,16 @@ Only trusted read-only callbacks are supported; no irreversible effects or
 competing authorization writes within the scope. Revocation writers
 serialize under the existing boundary lock; grant/context expiry remains
 live. See AUTHORIZED-RESOURCE-TYPES.md for full contract and limits.
+
+
+Protected CRUD and bounded update/delete use exact native IDs and
+tenant mapping, boundary-first revision lock and live compiled row
+predicates. Creation requires an authorized anchor, stored-state and
+input field policy; fixed anchor binding is optional and host mapping
+must be sound. Delete retires identity and clears facts/descendants in
+the same transaction. Batch postconditions are rechecked after all
+updates. Single-use update proof requires successful consumption and
+final postcondition. Host must supply fresh IDs, correct constraints,
+safe domain triggers/cascades and current membership verification.
+No dynamic CRUD, general cross-record invariant or deferred trigger
+security guarantee. See PROTECTED-CRUD.md.

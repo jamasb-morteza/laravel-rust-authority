@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 mod administration;
 mod audit;
 mod authorized;
+mod crud;
 mod duties;
 #[cfg(feature = "dynamic-policy")]
 mod dynamic;
@@ -27,6 +28,7 @@ mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
+pub use crud::{CreatePolicy, DeletePolicy};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
 pub use dynamic::{
@@ -38,7 +40,10 @@ pub use fields::{
 };
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
 pub use lifecycle::IdentityLifecycle;
-pub use mutation::{MutationPatch, MutationPolicy, TargetAssignmentPolicy};
+pub use mutation::{
+    AuthorizedMutationPolicy, AuthorizedUpdate, MutationPatch, MutationPolicy,
+    TargetAssignmentPolicy,
+};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{RevisionStore, VersionedPolicy};

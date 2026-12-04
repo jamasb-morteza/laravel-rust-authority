@@ -195,3 +195,19 @@ revision remains unchanged for non-mutating reads, concurrent revocation
 blocked by the shared scope then denied on next acquisition, UUID tenant
 and standalone UUID with authorized NULL. Initial service/read slice;
 optimistic domain version, mutation-specific proofs and load gates remain.
+
+
+## Protected CRUD and mutation permit regression
+
+Real PostgreSQL: unauthorized anchor/actor, denied stored state,
+incomplete fields, native anchor FK and wrong-parent/tenant trigger
+rollback, bound text, tenant-local identity collisions, terminal
+retirement and grant cleanup, standalone UUID create/delete and no
+reuse. Atomic update/delete with denied member, duplicates, empty and
+oversized batch, successful two-record operation, exact audit IDs,
+stale read scope; a later trigger invalidating an earlier row must
+roll back the batch (red/green regression). Single-use update permit:
+wrong ability, denied row, unused permit, swallowed invalid patch,
+callback error after apply, successful update. Compile-fail checks
+reject wrong ability, constructor, double apply and escaped permit.
+Dedicated stress/performance and independent review remain open.

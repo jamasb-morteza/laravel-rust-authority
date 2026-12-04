@@ -146,39 +146,21 @@ impl RevisionStore {
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<T>,
     {
         let boundary = identity.boundary();
-        let boundary_key = boundary.key();
         let entity_type = identity.entity_type();
         let entity_key = identity.id().key();
-        let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
-        self.mutate_recorded(boundary,AuditMeta { action:"entity_removed",actor:None,resource:Some((entity_type,entity_key.clone())) },async |tx| {
-            require_identity(tx,boundary,identity,Eligibility::Any).await?;
-            crate::lifecycle::retire(tx,identity).await?;
-            db::query!(tx,"DELETE FROM authority_role_administrators WHERE boundary_key={boundary_key}
-                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
-            db::query!(tx,"DELETE FROM authority_principal_roles WHERE boundary_key={boundary_key}
-                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
-            db::query!(tx,"DELETE FROM authority_principal_permissions WHERE boundary_key={boundary_key}
-                AND principal_type={entity_type} AND principal_key={entity_key}").statement().await?;
-            db::query!(tx,"DELETE FROM authority_relationship_tuples WHERE boundary_key={boundary_key}
-                AND ((subject_type={entity_type} AND subject_key={entity_key})
-                    OR (object_type={entity_type} AND object_key={entity_key}))").statement().await?;
-            crate::relationships::rebuild_relationship_closure(tx,&boundary_key).await?;
-            db::query!(tx,"WITH RECURSIVE affected(id) AS (
-                SELECT g.id FROM authority_resource_grants g
-                WHERE g.boundary_key={boundary_key}
-                AND ((g.subject_type={entity_type} AND g.subject_key={entity_key}) OR
-                    (g.object_id_bigint IS NOT DISTINCT FROM {id_bigint}
-                     AND g.object_id_uuid IS NOT DISTINCT FROM {id_uuid}
-                     AND EXISTS (SELECT 1 FROM authority_permissions p WHERE p.boundary_key=g.boundary_key
-                        AND p.id=g.permission_id AND p.resource_key={entity_type})))
-                UNION
-                SELECT g.id FROM authority_resource_grants g JOIN affected a ON g.parent_grant_id=a.id
-                WHERE g.boundary_key={boundary_key}
-            ) UPDATE authority_resource_grants g SET revoked_at=statement_timestamp()
-              WHERE g.boundary_key={boundary_key} AND g.revoked_at IS NULL
-                AND g.id IN (SELECT id FROM affected)").statement().await?;
-            delete_domain_entity(tx).await
-        }).await
+        self.mutate_recorded(
+            boundary,
+            AuditMeta {
+                action: "entity_removed",
+                actor: None,
+                resource: Some((entity_type, entity_key)),
+            },
+            async |tx| {
+                remove_entity_facts(tx, identity).await?;
+                delete_domain_entity(tx).await
+            },
+        )
+        .await
     }
 
     /// Publish a strictly newer static policy version. Rollbacks must publish
@@ -198,6 +180,65 @@ impl RevisionStore {
         )
         .await
     }
+}
+
+/// Shared retirement and fact cleanup in the caller's revision/audit transaction.
+pub(crate) async fn remove_entity_facts(
+    tx: &mut AnyTransaction<'_>,
+    identity: EntityIdentity,
+) -> laravel::Result<()> {
+    let boundary = identity.boundary();
+    let boundary_key = boundary.key();
+    let entity_type = identity.entity_type();
+    let entity_key = identity.id().key();
+    let (id_bigint, id_uuid) = crate::relationships::id_parts(identity.id().as_value())?;
+    require_identity(tx, boundary, identity, Eligibility::Any).await?;
+    crate::lifecycle::retire(tx, identity).await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_role_administrators WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_principal_roles WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_principal_permissions WHERE boundary_key={boundary_key}
+                AND principal_type={entity_type} AND principal_key={entity_key}"
+    )
+    .statement()
+    .await?;
+    db::query!(
+        tx,
+        "DELETE FROM authority_relationship_tuples WHERE boundary_key={boundary_key}
+                AND ((subject_type={entity_type} AND subject_key={entity_key})
+                    OR (object_type={entity_type} AND object_key={entity_key}))"
+    )
+    .statement()
+    .await?;
+    crate::relationships::rebuild_relationship_closure(tx, &boundary_key).await?;
+    db::query!(tx,"WITH RECURSIVE affected(id) AS (
+                SELECT g.id FROM authority_resource_grants g
+                WHERE g.boundary_key={boundary_key}
+                AND ((g.subject_type={entity_type} AND g.subject_key={entity_key}) OR
+                    (g.object_id_bigint IS NOT DISTINCT FROM {id_bigint}
+                     AND g.object_id_uuid IS NOT DISTINCT FROM {id_uuid}
+                     AND EXISTS (SELECT 1 FROM authority_permissions p WHERE p.boundary_key=g.boundary_key
+                        AND p.id=g.permission_id AND p.resource_key={entity_type})))
+                UNION
+                SELECT g.id FROM authority_resource_grants g JOIN affected a ON g.parent_grant_id=a.id
+                WHERE g.boundary_key={boundary_key}
+            ) UPDATE authority_resource_grants g SET revoked_at=statement_timestamp()
+              WHERE g.boundary_key={boundary_key} AND g.revoked_at IS NULL
+                AND g.id IN (SELECT id FROM affected)").statement().await?;
+    Ok(())
 }
 
 /// Shared version publication and delegated-grant invalidation.

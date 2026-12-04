@@ -164,6 +164,19 @@ statement time; supported revocation writers serialize with shared scope
 locks. No raw model, arbitrary write or detached credential. See
 [AUTHORIZED-RESOURCE-TYPES.md](docs/AUTHORIZED-RESOURCE-TYPES.md).
 
+## Protected CRUD and bulk operations
+
+CreatePolicy authorizes an existing anchor and the actual stored resource
+and independently guards each creation field. Optional native anchor FK
+and tenant are supplied by Authority. DeletePolicy performs exact
+authorized terminal deletion and lifecycle/fact cleanup atomically.
+MutationPolicy::update_many and DeletePolicy::delete_many support 1..64
+distinct resources in a single transaction with complete rollback and
+bounded affected-resource audit. AuthorizedMutationPolicy issues a
+single-use AuthorizedUpdate permit for the existing guarded update
+executor. See [PROTECTED-CRUD.md](docs/PROTECTED-CRUD.md) for trusted host
+constraints and the remaining dynamic/bulk operation slices.
+
 ## Bounded delegation and protected fact changes
 
 Permission::with_delegation opts an ability into finite direct Allow grant

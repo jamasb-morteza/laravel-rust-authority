@@ -32,7 +32,7 @@ release; never reset a host database automatically.
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections | Inference-safe search/aggregates, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/service proofs | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, protected create/delete/bulk and mutation-specific proofs, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -356,3 +356,28 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: protected create/delete and bounded bulk operations (AUTH-F07/F09),
   then dynamic permission fact migration, inference-safe search/aggregation,
   and distributed consistency.
+
+
+## Protected CRUD and bounded mutation permits (2026-12-04)
+
+- AUTH-F07: CreatePolicy with existing independently authorized anchor,
+  exact typed input field rules, context-derived tenant, optional
+  fixed native anchor FK and actual stored-state/identity verification.
+  DeletePolicy shares lifecycle retirement and fact/grant-chain cleanup
+  with RevisionStore; exact tenant/ID and live policy in DELETE.
+- AUTH-F07/D07: atomic update_many and delete_many (1..64 distinct
+  resource IDs), deterministic key ordering, same guarded update
+  executor, final postcondition/transition/field rechecks across batch.
+  One transactional revision/audit envelope with bounded affected
+  resource identities; no host values, alternate schema or dependency.
+- AUTH-F09: AuthorizedMutationPolicy and consuming AuthorizedUpdate
+  for one exact resource/ability, callback-scoped native transaction,
+  successful apply required, final post-state check, no detached or
+  arbitrary-write proof. Compile-fail and real PostgreSQL regression.
+- See PROTECTED-CRUD.md and ADR 0022. Static execution slice; dynamic
+  CRUD, generalized creation target mappings, bulk create/assignment,
+  create/delete-specific proof types, nullable values, explicit domain
+  versions and stress/security review remain open.
+- Next: atomic dynamic permission fact migration/retention at policy
+  publication; then guarded dynamic fact administration, inference-safe
+  search/aggregation and distributed consistency.
