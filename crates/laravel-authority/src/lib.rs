@@ -25,3 +25,6 @@ pub use authority_laravel::{
 
 #[cfg(feature = "distributed-cache")]
 pub use authority_laravel::ManifestCacheConfig;
+
+#[cfg(feature = "postgres-rls")]
+pub use authority_laravel::{RlsStatus, RlsTenantPolicy};

@@ -231,3 +231,15 @@ security policy details, so host must separately authorize and audit
 the caller, never return them as public denials. Candidate rule impact
 is same-fact only, not a publication preview or mutation proof.
 See AUTHORIZATION-INSPECTOR.md.
+
+
+Optional postgres-rls provides an explicit tenant/lifecycle/revision
+barrier on configured public-schema ordinary tables with a dedicated
+restricted runtime login. Bound transaction-local context and full
+transaction ID prevent missing/stale context from authorizing rows.
+Structural audit rejects unsafe role/table/policy state and fingerprint
+drift. Custom settings are mutable by trusted SQL, so do not treat them
+as credentials or protection from SQL injection. The raw tenant
+transaction is not a row/field/mutation permission. authorized_ids
+combines the native policy with RLS in the same transaction. Existing
+APIs are not automatically wrapped. See POSTGRESQL-RLS.md.

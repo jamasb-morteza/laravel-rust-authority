@@ -308,6 +308,16 @@ Host must separately authorize and audit inspection; never expose
 reports as public denials. See
 [AUTHORIZATION-INSPECTOR.md](docs/AUTHORIZATION-INSPECTOR.md).
 
+## Optional PostgreSQL tenant RLS
+
+Enable postgres-rls for explicitly configured ordinary tenant tables
+and a dedicated non-owner PostgreSQL login. RlsTenantPolicy provides
+trusted owner installation, transaction-local tenant/lifecycle/revision
+fences, structural bypass diagnostics and an authorized native ID page
+using the existing policy compiler. This is defense in depth, not
+automatic full row/field RLS or a defense against hostile SQL. See
+[POSTGRESQL-RLS.md](docs/POSTGRESQL-RLS.md).
+
 ## Verification
 
 ~~~sh

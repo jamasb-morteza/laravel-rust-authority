@@ -36,7 +36,7 @@ release; never reset a host database automatically.
 | G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, multi-host failover and larger optimized-build benchmarks |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
-| J | No RLS claim | All RLS gates |
+| J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
 | K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
 | L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
 
@@ -507,3 +507,29 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   impact, CLI/UI, historical and multi-context simulation remain open.
 - Next: PostgreSQL RLS feasibility and transaction/pool isolation
   (AUTH-J01/J02/J03/J04/J05), then remaining security and release gates.
+
+
+## Optional PostgreSQL tenant RLS (2026-12-04)
+
+- AUTH-J01/J02: feasibility audit of native Laravel root transaction,
+  current writer and existing policy compiler. Opt-in postgres-rls
+  for public-schema ordinary bigint/UUID tenant tables only. Bound
+  SET LOCAL context with full transaction ID, exact boundary/resource,
+  current version/revision, actor generation and expiry.
+- AUTH-J03: explicit owner installation of FORCE RLS, restrictive
+  USING/WITH CHECK tenant/lifecycle/revision gate and exact role
+  permissive policy. Reject existing configurations; native typed
+  schema validation and no package-owned role/grant DDL.
+  authorized_ids combines the existing compiled row predicate and
+  RLS in one root transaction; raw run is tenant-only, not row/field
+  permission or mutation proof.
+- AUTH-J04/J05: structural actual-login/table/privilege/policy audit,
+  expression fingerprints for DDL drift, root transaction/READ
+  COMMITTED check and pooled transaction-local isolation.
+  Disposable ordinary-role bigint/UUID integration fixture.
+- See POSTGRESQL-RLS.md and ADR 0027 for trusted host contracts.
+  Custom settings are not credentials; no hostile-SQL isolation,
+  automatic full row/field/mutation RLS, partition/standalone,
+  comprehensive denial audit or failover/performance guarantee.
+- Next: reference consumer integrations (AUTH-K), developer
+  experience/operational workflows, and release/security gates.

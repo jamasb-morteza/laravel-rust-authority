@@ -8100,6 +8100,27 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
                 .database
                 .connections
                 .insert("authority_test".into(), ConnectionConfig::new(&url));
+            #[cfg(feature = "postgres-rls")]
+            {
+                use laravel::db::sqlx::postgres::PgConnectOptions;
+                // Only the disposable runner's private Unix socket.
+                let socket =
+                    std::env::var("AUTHORITY_TEST_PG_SOCKET").expect("disposable socket required");
+                let port = std::env::var("AUTHORITY_TEST_PG_PORT")
+                    .unwrap()
+                    .parse::<u16>()
+                    .unwrap();
+                let options = PgConnectOptions::new()
+                    .socket(socket)
+                    .port(port)
+                    .username("authority_rls_runtime")
+                    .database("postgres");
+                config.database.connections.insert(
+                    "authority_rls_runtime".into(),
+                    ConnectionConfig::postgres(options).max_connections(1),
+                );
+            }
+
             #[cfg(feature = "distributed-cache")]
             if let Ok(redis) = std::env::var("AUTHORITY_TEST_REDIS_URL") {
                 use laravel::config::{
@@ -8141,6 +8162,11 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
     app.boot().await?;
     app.command("migrate --force").await.assert_successful();
     app.scope(async || {
+        #[cfg(feature="postgres-rls")]
+        if std::env::var_os("AUTHORITY_TEST_RLS_ONLY").is_some(){
+            return rls::equivalence().await;
+        }
+
         let conn = db::default_connection()?;
         // Never drop or reuse an existing fixture table; the runner starts a fresh DB.
         conn.query("CREATE TABLE authority_test_files (id BIGINT PRIMARY KEY, tenant_id BIGINT, owner_id BIGINT, locked BOOLEAN)").statement().await?;
@@ -8266,6 +8292,8 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(identity_lifecycle_equivalence()).await?;
         Box::pin(durable_audit_and_events()).await?;
         Box::pin(cross_process_revocation()).await?;
+        #[cfg(feature="postgres-rls")]
+        Box::pin(rls::equivalence()).await?;
         Ok(())
     }).await
 }
@@ -8273,3 +8301,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
 #[cfg(feature = "distributed-cache")]
 #[path = "stress/mod.rs"]
 mod stress;
+
+#[cfg(feature = "postgres-rls")]
+#[path = "rls/mod.rs"]
+mod rls;

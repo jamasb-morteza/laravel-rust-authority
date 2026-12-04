@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+postgres-rls = ["laravel", "authority-laravel/postgres-rls"]
 default = ["laravel"]
 laravel = ["dep:authority-laravel"]
 dynamic-policy = ["authority-core/dynamic-policy", "authority-laravel?/dynamic-policy"]

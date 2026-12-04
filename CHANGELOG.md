@@ -109,3 +109,8 @@
   direct/RBAC/ReBAC/GBAC evidence; local Allow/Deny conflict detection.
 - Same-statement static/dynamic rule simulation and sampled policy
   impact reports without publication or mutation capability.
+
+
+- Optional PostgreSQL tenant/lifecycle/revision RLS with explicit
+  owner installation, transaction-local context, restricted login
+  diagnostics and native compiled authorized ID pages.

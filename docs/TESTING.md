@@ -284,3 +284,18 @@ population, conflict and impact counts without changing access;
 dynamic candidate object/permission-map mismatch rejected.
 Reports contain no raw domain data. Host inspector access control
 and audit workflow remain explicit future work.
+
+
+## Optional PostgreSQL tenant RLS
+
+The disposable integration runner provides a private Unix socket and
+ordinary non-owner login with a one-connection pool when postgres-rls
+is enabled. Tests cover explicit installation and audit, native bigint/
+UUID tenant IDs, absence of context, pooled commit/rollback reuse and stale session settings,
+cross-tenant insert/update/delete, native compiled row IDs under RLS,
+stale version/revision, expiry/suspension, terminal resource retirement, nested transactions, owner
+audit and policy fingerprint drift. scripts/test-distributed.sh enables
+the feature; no real database or application role is modified.
+
+For a fast isolated RLS iteration, set AUTHORITY_TEST_RLS_ONLY=1 with
+scripts/test-distributed.sh; unset it for the complete integration suite.

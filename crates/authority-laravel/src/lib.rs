@@ -29,6 +29,10 @@ mod mutation;
 mod rbac;
 mod relationships;
 mod revision;
+#[cfg(feature = "postgres-rls")]
+mod rls;
+#[cfg(feature = "postgres-rls")]
+pub use rls::{RlsStatus, RlsTenantPolicy};
 mod search;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
