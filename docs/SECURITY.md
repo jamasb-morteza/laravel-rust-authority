@@ -32,10 +32,12 @@ revision fence is statement-level, not a mutation proof; writer routing
 and pool capacity matter.
 No external side effects inside transaction callbacks.
 
-Outstanding: host lifecycle and represented actor proof, custom scopes,
-dynamic schemas, field/mutation/transition policies, delegation, relation
-schema and graph capacity controls, distributed cache, audit, RLS,
-property/fuzz/stress/benchmark, independent review and release validation.
+Implemented bounded lifecycle, dynamic schemas, field/mutation/transition
+policies, delegation, optional distributed manifest caching, audit and
+RLS are documented below. Outstanding: represented actor proof, additional
+custom scopes and graph capacity limits, host verification and approval
+integration, full provenance/retention, multi-host failure and scale,
+coverage-guided fuzzing, independent review and release validation.
 See THREAT-MODEL and ROADMAP. Never expose admin store APIs as raw HTTP CRUD.
 
 

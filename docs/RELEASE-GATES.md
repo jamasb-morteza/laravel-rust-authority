@@ -1,0 +1,109 @@
+# Release gates — experimental 0.1.0
+
+**Release decision: NO-GO for production / public registry publication.**
+The package is a pre-release source dependency; workspace publish=false
+is intentional. Passing automated validation is not authorization to
+publish, change registry settings, tag, or deploy.
+
+## Reproduce the automated checks
+
+On a disposable Linux development/test machine with Rust, Python 3.11+,
+PostgreSQL and Redis-compatible server/client tools:
+
+```sh
+CARGO_BUILD_JOBS=3 scripts/validate-release.sh
+```
+
+All package tests and reference applications use isolated disposable
+services. No host database URL, production Redis, application credentials,
+Git worktree, release tag or publish operation is used. Cargo reuses the
+existing target directory. The script runs strict format/check/clippy,
+workspace/core-only/derive tests, rustdoc, independent consumer, live
+PostgreSQL/Redis integration, dedicated fixtures, reference app, bounded
+stress/fault baseline and both lockfile advisory matching. The independent
+consumer intentionally resolves its own dependency graph. An unsuccessful
+test or incomplete/advisory-matched scan exits nonzero. Set
+AUTHORITY_FUZZ_CASES to select the deterministic campaign length (default
+250000 for release validation, 20000 for ordinary Cargo tests).
+
+For larger optimized build measurements, explicitly select
+AUTHORITY_BENCH_PROFILE=release scripts/bench-distributed.py. The release
+profile may consume substantially more disk/build resources. The current
+recorded baseline uses the test profile; no production SLO is asserted.
+
+## Gate matrix
+
+| Gate | Current evidence | Remaining acceptance criteria |
+|---|---|---|
+| L01 unit | Workspace/core-only/derive suites | Expand on new feature changes |
+| L02 PG | Live regression and generated SQL equivalence, dedicated fixtures | Supported server-version matrix, real host adapters |
+| L03 Redis | Real Valkey-compatible cache/fault/recovery | Multi-host/failover and deployment topology |
+| L04 property | Fixed-seed generated static/dynamic oracle, metamorphic and native SQL cases | Larger cross-model graph/delegation/transition generators and shrinking |
+| L05 compile-fail | Rustdoc compile failures for typed fields, model/resource IDs, permits and derive | Extend with new public proof types |
+| L06 fuzz | Deterministic bounded parser mutation campaign, Unicode, structural and limit cases | Coverage-guided libFuzzer, longer campaigns and corpus minimization |
+| L07 stress | Bounded local mixed concurrent workload, revocation, contention, pool/Redis/PG outages | Extended soak, graph/tenant scale, multi-host and restore fencing |
+| L08 benchmark | Repeated test-profile baseline | Optimized representative workloads, independent trials and SLOs |
+| L09 dependency | Public registry source/checksum inventory, OSV matching of both lockfiles; Linux metadata license/MSRV inventory | Full license/notice review, provenance, all platform/feature graph and fresh advisory scan at release |
+| L10 security | Internal threat-model/readiness review and negative regressions | Independent external reviewer and disposition of findings |
+| L11 docs | Current API, threat model, validation and known limitations documented | Independent review of operator/host integration docs |
+| L12 upgrade | Six-migration historical state -> seventh with native runner; repeat no-op and authorization state preserved | Full supported PostgreSQL/toolchain matrix, backup/restore and first stable schema migration policy |
+| L13 release | Source consumer and reference integrations compile and execute | Explicit publication approval, versioned registry packaging, independent review, signed release provenance and release gates |
+
+L04 and L06 are partial, not claims of complete property/fuzz coverage.
+L07/L08 are bounded evidence; L09 is advisory screening rather than
+a comprehensive supply-chain or legal review. Do not equate no known
+advisory with no vulnerability.
+
+## Recorded automated validation
+
+2026-12-04 on the development machine: Rust 1.100.1, PostgreSQL 18.7,
+Valkey 9.2.1. The integrated script completed with
+AUTOMATED_PRE_RELEASE_CHECKS=PASS. The expanded mutation campaign ran
+250000 cases; the dedicated upgrade/generated SQL/operator/metrics/worker
+fixtures and five reference scenarios passed. The two bounded distributed
+stress runs passed, including service outage and recovery. Both lockfiles
+matched zero advisory records in the live OSV response. Evidence and
+benchmark conditions are recorded in the internal review and
+DISTRIBUTED-BENCHMARK.md. This is not a hosted CI status.
+
+## Dependency and advisory gate
+
+```sh
+scripts/audit-dependencies.py
+```
+
+The Python standard-library script checks both tracked Cargo.lock files
+for registry source and SHA-256 checksum metadata, verifies matching
+checksum metadata for common package versions, and queries OSV's official
+batch endpoint for exact public crates.io name/version pairs. Local
+workspace/path crates are excluded. It sends no project source, paths,
+credentials or private package data. Pagination is followed, API errors
+fail closed, and every matching advisory fails the gate. This is not
+binary provenance verification, reachability analysis, a check of
+downloaded archive contents or a replacement for RustSec cargo-audit /
+cargo-deny. Run the latter with current advisory data and review licenses,
+yanked/maintenance warnings and supply-chain policy before publication.
+
+Sources: https://google.github.io/osv.dev/post-v1-querybatch/ and
+https://rustsec.org/.
+
+## Release owner checklist
+
+1. Confirm production feature/host contract requirements and outstanding
+   roadmap work; do not remove or bypass authentication and verifier contracts.
+2. Obtain an independent security review with findings and fix/retest
+   evidence; run representative multi-host/failover and optimized stress.
+3. Validate declared minimum Rust and supported PostgreSQL versions,
+   backups/restores and migration order against realistic prior data.
+4. Review full dependency provenance and licensing; re-run advisory scans
+   on final resolved dependencies, including the independent consumer.
+5. Approve an immutable version and package names; supply versioned
+   workspace path dependencies and packaging metadata for registry publish,
+   verify each package and exact release source. Keep publication disabled
+   until approved. No package is published or tagged by this script.
+6. Review API/semver/schema support, release notes, signed artifact
+   provenance, incident reporting and distribution/rollback strategy.
+
+Do not label the package production-ready simply because the automated
+script passes. Open approval-ticket, protected administration/publication,
+retention and broader authorization scope work remains in ROADMAP.

@@ -365,15 +365,22 @@ scripts/test-postgres.sh
 scripts/test-consumer.sh
 ~~~
 
-Both scripts use disposable test resources; never point tests at a real
-application database. No automatic application database resets.
+The service-backed scripts use disposable test resources; never point
+tests at a real application database. No automatic application database resets.
+
+Run `scripts/validate-release.sh` for the integrated pre-release suite,
+including generated policy/SQL cases, bounded parser mutation fuzzing,
+upgrade fixture, stress/fault baseline and exact lockfile advisory matching.
+See [RELEASE-GATES.md](docs/RELEASE-GATES.md) for the automated and manual gates.
 
 ## Documentation and readiness
 
 Read docs/RESOURCE-CONTRACT.md, docs/DATA-MODEL.md, docs/SECURITY.md and
-docs/ROADMAP.md. The present package is **not complete**: dynamic policy
-schemas, registered custom scopes, general mutation/transition proofs, advanced delegation,
-advanced field authorization, distributed cache, advanced audit/retention, RLS, provider adapters and
-production-scale/independent security testing are outstanding. Before the
-first release initial schemas/API can change; there is no parallel schema
-or compatibility-only engine.
+docs/ROADMAP.md. The package remains experimental and **not production-ready**:
+bounded dynamic policies, field/mutation/transition guards, delegation,
+distributed manifest caching, operator audit and optional RLS are implemented.
+Advanced administration/approval workflows, full provenance/retention,
+broader custom scope/provider adapters, optimized and multi-host stress,
+independent security review and registry packaging remain open.
+Before the first release initial schemas/API can change; there is no
+parallel schema or compatibility-only engine.

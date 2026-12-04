@@ -27,10 +27,10 @@ Git worktree nor touches a host application database.
   entity removal with rollback, ID reuse and grant revocation.
 - Missing catalog fails closed; unversioned mapped plan rejected.
 
-Pending: full cross-model generated/property matrices, graph cardinality and
-stress, distributed/Redis, fuzz, RLS/pool, mutation/delegation, audit,
-provider/topology and independent security review. CI is configured; local
-test success is not a claim that hosted CI or production security passed.
+Additional implemented integration and generated tests are described
+below. Remaining: full cross-model property matrices, graph cardinality,
+coverage-guided fuzzing, multi-host topology and independent security review.
+CI is configured; local success does not prove hosted CI or production security.
 
 
 ## Scope, field and mutation regression tests
@@ -282,8 +282,9 @@ other tenant/object and missing rows, expired/unverified context and
 stale release. Current/proposed rule simulation compares bounded
 population, conflict and impact counts without changing access;
 dynamic candidate object/permission-map mismatch rejected.
-Reports contain no raw domain data. Host inspector access control
-and audit workflow remain explicit future work.
+Reports contain no raw domain data. GuardedOperator adds explicit separate
+row authorization, independent approval and committed read audit; raw
+inspection still requires trusted host access control.
 
 
 ## Optional PostgreSQL tenant RLS
@@ -324,3 +325,24 @@ page limits, validates registry and audit head, and tests native
 typed actor verification and bounded query assertions (including
 connection failure). The independently locked reference app uses
 derive, ModelIdExt/ResourceIdExt and test-helpers in live scenarios.
+
+
+## Release validation: generated properties, mutation fuzzing and upgrade
+
+The core public-seam suite uses fixed SplitMix64 seeds, independently
+specified Boolean oracles, rule-order invariance, additional Deny monotonicity,
+and missing/wrong-type rejection. 512 static policies x 32 rows and 256
+dynamic manifests x 32 rows. Native SQL tests exercise 32 policy/context
+combinations x 63 nullable rows (2016 decisions), point/batch/count/keyset
+equivalence against a separate oracle. The parser mutation campaign uses
+valid UTF-8, structured seeds, insertion/removal/replacement/duplication,
+Unicode/control characters, oversized and excessive-depth inputs; checks
+diagnostic positions and accepted-plan tenant/discriminator invariants.
+Default 20000 mutations, explicit AUTHORITY_FUZZ_CASES=250000 for validation.
+No coverage-guided fuzzer or shrinker is claimed.
+
+The separate migration fixture registers the historical six migrations
+with the native app, provisions real authorization and audit state, upgrades
+using the current provider and repeats migrate. Existing decisions, revision,
+policy version and event history survive; the new operator audit works.
+All cases run only on disposable PostgreSQL. See RELEASE-GATES.md.

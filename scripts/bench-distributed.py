@@ -35,6 +35,12 @@ def compile_test():
     command = ["cargo", "test", "--locked", "-p", "authority-laravel",
                "--features", FEATURES, "--test", "postgres", "--no-run",
                "--message-format=json"]
+    profile = os.environ.get("AUTHORITY_BENCH_PROFILE", "test")
+    if profile not in ("test", "release"):
+        raise ValueError("AUTHORITY_BENCH_PROFILE must be test or release")
+    if profile == "release":
+        command.append("--release")
+    print(f"BENCH_PROFILE,{profile}", flush=True)
     p = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True)
     executable = None
     for line in p.stdout:

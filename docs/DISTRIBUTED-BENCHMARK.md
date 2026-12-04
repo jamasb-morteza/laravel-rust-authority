@@ -121,3 +121,38 @@ warm-up, open-loop offered-load/soak tests, multi-host failover,
 replica lag/restore fencing, network partition and process-kill
 faults, Redis stampede fill-count instrumentation and independent
 security review. No production SLO or maximum capacity established.
+
+
+## AUTH-L validation reruns (2026-12-04)
+
+Same local test-profile fixture (3000 rows per tenant, four worker pool
+connections, 64 relationships and 64 grants), following guarded operator
+and observability work. Two correctness-checked runs with the machine's
+normal concurrent workloads. These are not controlled optimization trials.
+
+| Workload | Workers | First ops/s | Second ops/s | Second P95 ms | Second P99 ms |
+|---|---:|---:|---:|---:|---:|
+| Point | 1 | 476.578 | 519.286 | 3.269 | 6.093 |
+| Point | 4 | 965.048 | 1096.992 | 3.985 | 12.989 |
+| Point | 16 | 1437.899 | 1473.338 | 13.482 | 15.313 |
+| Point | 32 | 1507.046 | 1490.957 | 24.981 | 28.961 |
+| Batch 64 | 8 | 697.995 | 782.876 | 19.847 | 24.841 |
+| Authorized count | 4 | 65.788 | 91.727 | 65.130 | 67.382 |
+| ReBAC/GBAC point | 8 | 1322.541 | 1499.669 | 7.377 | 9.348 |
+| Manifest direct | 8 | 1690.049 | 2187.512 | 4.925 | 5.721 |
+| Manifest warm | 8 | 2078.441 | 2225.844 | 4.869 | 5.484 |
+| Manifest cold | 8 | 1243.602 | 1502.065 | 6.988 | 8.039 |
+| Manifest same-key cold wave | 32 | 863.321 | 871.621 | 35.524 | 35.810 |
+| Redis down | 8 | 76.104 | 76.208 | 106.450 | 106.677 |
+
+Both runs passed concurrent revocation, pool exhaustion, outbox,
+actual Redis/PG stop and restart, fail-closed and recovery assertions.
+Second run: 256 post-commit deny assertions, 146 delivered revisions,
+pool exhaustion 3002.541ms, PG outage 3002.598ms, 15.848s total
+fixture time. Peak sampled summed RSS: Rust client 59.94 MiB,
+PostgreSQL 207.17 MiB, Valkey 14.50 MiB.
+
+The variation between runs and overlapping latency distributions
+preclude a reliable speedup claim. Use AUTHORITY_BENCH_PROFILE=release
+for an explicitly requested optimized build; no optimized build,
+production-scale data or multi-host/long-soak result was recorded here.

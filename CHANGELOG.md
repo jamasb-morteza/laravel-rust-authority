@@ -2,6 +2,11 @@
 
 ## Unreleased — 0.1.0
 
+- Release validation: generated static/dynamic/SQL property matrices,
+  bounded reproducible parser mutation fuzzing, native forward migration
+  test, integrated validation script and exact lockfile OSV advisory gate.
+  Publication remains disabled pending manual security/release gates.
+
 - Guarded static/dynamic inspection, simulation and summary impact with
   independently configured row policies, independent approvals for
   candidate evaluation, native transaction fencing and append-only

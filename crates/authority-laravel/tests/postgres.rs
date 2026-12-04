@@ -8445,3 +8445,6 @@ mod metrics;
 
 #[path = "operator/mod.rs"]
 mod operator;
+
+#[path = "release/mod.rs"]
+mod release;

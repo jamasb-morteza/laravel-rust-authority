@@ -38,7 +38,7 @@ release; never reset a host database automatically.
 | I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints; opt-in native queue/scheduler, aggregate worker metrics and authorization/cache/SQL observability | Full fact/field provenance, whole-release/fact impact, denial audit/retention, production metrics export/aggregation, optional UI |
 | J | Optional native tenant/lifecycle/revision RLS, explicit install, scoped transaction and ordinary-login audit, same-transaction authorized ID page | Full row/field/mutation integration, broader schemas, pool/failover, performance, independent review |
 | K | Independent locked executable facade consumer with five real backend scenarios: standalone, SaaS/RLS, file metadata, dynamic CRM, distributed | Full deployed HTTP/UI apps, production auth adapters and actual host integrations |
-| L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
+| L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline, generated policy/SQL properties, parser mutation fuzz, forward upgrade and exact lockfile advisory screen | Broader property/coverage-guided fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
 
 ## AUTH-B09 — Polymorphic identities (P0)
 
@@ -644,3 +644,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - See GUARDED-OPERATORS.md and ADR 0031. Next: AUTH-L security hardening,
   property/fuzz and release validation, with independent review as a
   separate gate.
+
+
+## AUTH-L pre-release validation (2026-12-04)
+
+- L01/L02/L03/L05: strict workspace/core/derive, native PG/Redis,
+  compile-fail and five independently locked reference scenarios.
+- L04: deterministic static 16384, dynamic 8192 and PostgreSQL 2016
+  generated decisions plus metamorphic/malformed-input invariants.
+- L06: bounded 250000-input mutation campaign on parser and compiler;
+  coverage-guided fuzzing, corpus minimization and larger property
+  generators remain pending.
+- L07/L08: repeat disposable service stress/fault baseline; optimized
+  profile option available, larger/optimized/multi-host/soak and SLOs open.
+- L09: both lockfiles, 407 unique registry versions, OSV advisory match
+  count zero on this run; full provenance/license/yank and MSRV review open.
+- L10: internal readiness review, not independent review.
+- L11/L12: integrated release-gate documentation and native six-to-seven
+  migration test preserving existing decisions, audit and revision.
+  Supported-version, backup/restore matrix remains open.
+- L13: NO-GO; publish=false retained. No release publication or tag.
+  scripts/validate-release.sh runs automated checks; RELEASE-GATES.md
+  defines manual acceptance criteria. Next: resolve remaining L10/L06/
+  L07/L08/L09/L12 gates and outstanding administrative workflow work.
