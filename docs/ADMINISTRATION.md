@@ -70,9 +70,9 @@ ApprovedBy(AuthorizationContext). The latter must come from a host-verified,
 operation-bound, current approval, not a client-supplied approver ID.
 The package checks boundary, distinct actor/target/approver identities,
 exact approval capability and current held role/direct-deny state.
-Approval record creation, expiry, replay prevention and consumption are
-host-owned; the callback may atomically consume that record in the same
-transaction. It must not change authorization facts or perform external
+The host-owned approval mode can consume its own exact approval record
+in the same transaction. Alternatively configure require_durable_approval
+and use the package-owned exact-command, single-use ticket (APPROVALS.md). It must not change authorization facts or perform external
 effects. If any later check fails, approval consumption and role change
 roll back together.
 
@@ -146,8 +146,10 @@ let result = admin.change(&context, management_id,
     }, verify_exact_change).await?;
 ~~~
 
-Approval requirements for this interface are host-owned. The role assignment
-interface retains its separate built-in approval modes. The host must not
+Configure require_approval with an independent ApprovalPolicy to enforce
+package-owned durable single-use tickets for this interface; otherwise
+approval requirements are host-owned. Role assignment retains its separate
+built-in approval modes. See APPROVALS.md. The host must not
 pass unconditional verification callbacks in production. Built-in checks
 do not establish a general comparison of effective administrative authority.
 
@@ -186,3 +188,10 @@ impact, with independent approval and a durable read audit. The existing
 role assignment and fact change mutation interfaces remain separate; this
 does not add protected publication or package-owned approval tickets.
 See GUARDED-OPERATORS.md.
+
+## Durable approval and publication
+
+See APPROVALS.md for package-owned exact-command approvals, rollback and
+replay protection, independent static/dynamic fact-change approval and
+protected static/dynamic policy publication. Trusted maintenance APIs
+remain separate and must not be used by untrusted request handlers.

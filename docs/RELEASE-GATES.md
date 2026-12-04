@@ -8,7 +8,7 @@ publish, change registry settings, tag, or deploy.
 ## Reproduce the automated checks
 
 On a disposable Linux development/test machine with Rust, Python 3.11+,
-PostgreSQL and Redis-compatible server/client tools:
+PostgreSQL and Redis-compatible server/client tools, and Clang/LLVM libFuzzer runtime:
 
 ```sh
 CARGO_BUILD_JOBS=3 scripts/validate-release.sh
@@ -20,7 +20,8 @@ Git worktree, release tag or publish operation is used. Cargo reuses the
 existing target directory. The script runs strict format/check/clippy,
 workspace/core-only/derive tests, rustdoc, independent consumer, live
 PostgreSQL/Redis integration, dedicated fixtures, reference app, bounded
-stress/fault baseline and both lockfile advisory matching. The independent
+stress/fault baseline, coverage-guided manifest fuzzing and committed
+lockfile advisory matching. The independent
 consumer intentionally resolves its own dependency graph. An unsuccessful
 test or incomplete/advisory-matched scan exits nonzero. Set
 AUTHORITY_FUZZ_CASES to select the deterministic campaign length (default
@@ -40,14 +41,14 @@ recorded baseline uses the test profile; no production SLO is asserted.
 | L03 Redis | Real Valkey-compatible cache/fault/recovery | Multi-host/failover and deployment topology |
 | L04 property | Fixed-seed generated static/dynamic oracle, metamorphic and native SQL cases | Larger cross-model graph/delegation/transition generators and shrinking |
 | L05 compile-fail | Rustdoc compile failures for typed fields, model/resource IDs, permits and derive | Extend with new public proof types |
-| L06 fuzz | Deterministic bounded parser mutation campaign, Unicode, structural and limit cases | Coverage-guided libFuzzer, longer campaigns and corpus minimization |
+| L06 fuzz | Deterministic mutation campaign plus real LLVM libFuzzer coverage-guided parser/schema/compiler testing | Longer/multi-target campaigns, sanitizers and corpus minimization |
 | L07 stress | Bounded local mixed concurrent workload, revocation, contention, pool/Redis/PG outages | Extended soak, graph/tenant scale, multi-host and restore fencing |
 | L08 benchmark | Repeated test-profile baseline | Optimized representative workloads, independent trials and SLOs |
 | L09 dependency | Public registry source/checksum inventory, OSV matching of both lockfiles; Linux metadata license/MSRV inventory | Full license/notice review, provenance, all platform/feature graph and fresh advisory scan at release |
 | L10 security | Internal threat-model/readiness review and negative regressions | Independent external reviewer and disposition of findings |
 | L11 docs | Current API, threat model, validation and known limitations documented | Independent review of operator/host integration docs |
-| L12 upgrade | Six-migration historical state -> seventh with native runner; repeat no-op and authorization state preserved | Full supported PostgreSQL/toolchain matrix, backup/restore and first stable schema migration policy |
-| L13 release | Source consumer and reference integrations compile and execute | Explicit publication approval, versioned registry packaging, independent review, signed release provenance and release gates |
+| L12 upgrade | Six-migration historical state -> eighth with native runner; repeat no-op and authorization state preserved | Full supported PostgreSQL/toolchain matrix, backup/restore and first stable schema migration policy |
+| L13 release | Source consumer and reference integrations, versioned package metadata, file inventory and verified local source bundle | Explicit publication approval, versioned registry packaging, independent review, signed release provenance and release gates |
 
 L04 and L06 are partial, not claims of complete property/fuzz coverage.
 L07/L08 are bounded evidence; L09 is advisory screening rather than
@@ -72,7 +73,7 @@ DISTRIBUTED-BENCHMARK.md. This is not a hosted CI status.
 scripts/audit-dependencies.py
 ```
 
-The Python standard-library script checks both tracked Cargo.lock files
+The Python standard-library script checks all three tracked Cargo.lock files
 for registry source and SHA-256 checksum metadata, verifies matching
 checksum metadata for common package versions, and queries OSV's official
 batch endpoint for exact public crates.io name/version pairs. Local
@@ -105,5 +106,26 @@ https://rustsec.org/.
    provenance, incident reporting and distribution/rollback strategy.
 
 Do not label the package production-ready simply because the automated
-script passes. Open approval-ticket, protected administration/publication,
-retention and broader authorization scope work remains in ROADMAP.
+script passes. Open diagnostic read approval lifecycle, protected role-definition
+administration, retention and broader authorization scope work remains
+in ROADMAP.
+
+
+## Source packaging
+
+```sh
+cargo package --workspace --list --locked
+scripts/package-source.sh
+```
+
+The package inventory includes native migrations and exact crate source.
+Workspace dependency versions are explicit and publication remains
+disabled. A clean committed Git source bundle is extracted in a disposable
+directory and checked with locked all-features and core-only consumer
+tests. It includes the root MIT license, migrations, docs and lockfiles,
+excludes untracked/ignored files, and is written with SHA-256 checksum
+under target/release-bundles. This is an unsigned source artifact, not
+a registry release or a binary distribution. Actual full workspace
+cargo package assembly could not resolve unpublished internal crates
+with publish=false; ordered registry publication/verification and
+license/provenance review require explicit release approval.

@@ -8448,3 +8448,6 @@ mod operator;
 
 #[path = "release/mod.rs"]
 mod release;
+
+#[path = "approvals/mod.rs"]
+mod approvals;

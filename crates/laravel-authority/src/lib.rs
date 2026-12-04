@@ -3,18 +3,18 @@
 pub use authority_core::*;
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{
-    AbilityMarker, AuditChange, AuditEvent, AuditStore, Authority, AuthorityServiceProvider,
-    AuthorizationRevisionChanged, Authorized, AuthorizedMutationPolicy, AuthorizedPolicy,
-    AuthorizedQuery, AuthorizedUpdate, BoundaryStatus, CreatePolicy, DecisionReport,
-    DelegationDepth, DelegationRequest, DeletePolicy, Delivery, DutyAction, DutyStore,
-    FactAdminAction, FactAdministration, FactChange, FactChangeResult, FieldProjection,
-    FieldReadPolicy, FieldRule, FieldSearch, FieldVisibility, GrantId, GrantStore, GrantTerms,
-    IdentityLifecycle, ImpactKind, ImpactRow, InspectionRow, IntegerSummary,
-    MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH, ModelIdExt, MutationPatch, MutationPolicy,
-    PermissionPaths, PolicyImpact, ProjectedRow, RbacStore, ReadableAttribute, RelationshipStore,
-    RelationshipSubject, ResourceIdExt, RevisionConsumer, RevisionStore, Role, RoleAdminDecision,
-    RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter, SearchRequest, SearchSort,
-    SortDirection, TargetAssignmentPolicy, VersionedPolicy,
+    AbilityMarker, ApprovalPolicy, ApprovalRecord, ApprovalTicket, ApprovalUse, AuditChange,
+    AuditEvent, AuditStore, Authority, AuthorityServiceProvider, AuthorizationRevisionChanged,
+    Authorized, AuthorizedMutationPolicy, AuthorizedPolicy, AuthorizedQuery, AuthorizedUpdate,
+    BoundaryStatus, CreatePolicy, DecisionReport, DelegationDepth, DelegationRequest, DeletePolicy,
+    Delivery, DutyAction, DutyStore, FactAdminAction, FactAdministration, FactChange,
+    FactChangeResult, FieldProjection, FieldReadPolicy, FieldRule, FieldSearch, FieldVisibility,
+    GrantId, GrantStore, GrantTerms, IdentityLifecycle, ImpactKind, ImpactRow, InspectionRow,
+    IntegerSummary, MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH, ModelIdExt, MutationPatch,
+    MutationPolicy, PermissionPaths, PolicyImpact, ProjectedRow, RbacStore, ReadableAttribute,
+    RelationshipStore, RelationshipSubject, ResourceIdExt, RevisionConsumer, RevisionStore, Role,
+    RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter,
+    SearchRequest, SearchSort, SortDirection, TargetAssignmentPolicy, VersionedPolicy,
 };
 #[cfg(feature = "laravel")]
 pub use authority_laravel::{
@@ -26,12 +26,15 @@ pub use authority_laravel::{
     GuardedOperator, OperatorAction, OperatorAuditEvent, OperatorImpact, OperatorReport,
     OperatorRequest,
 };
+#[cfg(feature = "laravel")]
+pub use authority_laravel::{PublicationAdministration, StaticRelease};
 pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]
 pub use authority_laravel::{
     DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
-    DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
+    DynamicRelease, DynamicSchemaRegistry, DynamicSnapshot, PreparedDynamicManifest,
+    RetainedPermission, RetentionPreview,
 };
 
 #[cfg(feature = "distributed-cache")]

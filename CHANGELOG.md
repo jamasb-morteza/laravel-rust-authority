@@ -2,6 +2,14 @@
 
 ## Unreleased — 0.1.0
 
+- Durable revision-bound approval tickets for configured role, static and
+  dynamic fact administration, and protected static/dynamic publication.
+  Exact command digest, independent approval scope, cancellation and
+  atomic single-use consumption with rollback and audit attribution.
+- LLVM coverage-guided manifest fuzz harness and corpus; versioned local
+  crate metadata and clean-commit source bundle validation. Registry
+  publication remains disabled.
+
 - Release validation: generated static/dynamic/SQL property matrices,
   bounded reproducible parser mutation fuzzing, native forward migration
   test, integrated validation script and exact lockfile OSV advisory gate.

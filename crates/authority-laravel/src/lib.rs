@@ -11,6 +11,7 @@ use laravel::foundation::ServiceProvider;
 use std::marker::PhantomData;
 
 mod administration;
+mod approval;
 mod audit;
 mod authorized;
 mod console;
@@ -30,6 +31,7 @@ mod manifest_cache;
 mod metrics;
 mod mutation;
 mod operator;
+mod publication;
 mod rbac;
 mod relationships;
 mod revision;
@@ -42,6 +44,7 @@ pub use rls::{RlsStatus, RlsTenantPolicy};
 mod search;
 mod workers;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
+pub use approval::{ApprovalPolicy, ApprovalRecord, ApprovalTicket, ApprovalUse};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
 pub use consumer::{Delivery, RevisionConsumer, RevisionConsumerStatus};
@@ -50,7 +53,8 @@ pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
 pub use dynamic::{
     DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
-    DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
+    DynamicRelease, DynamicSchemaRegistry, DynamicSnapshot, PreparedDynamicManifest,
+    RetainedPermission, RetentionPreview,
 };
 pub use extensions::{ModelIdExt, ResourceIdExt};
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
@@ -75,6 +79,7 @@ pub use operator::{
     GuardedOperator, OperatorAction, OperatorAuditEvent, OperatorImpact, OperatorReport,
     OperatorRequest,
 };
+pub use publication::{PublicationAdministration, StaticRelease};
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{BoundaryStatus, RevisionStore, VersionedPolicy};

@@ -152,6 +152,10 @@ assignment and graph changes are transactionally checked. Bootstrap and
 other trusted mutation stores are not request-facing administration APIs.
 See docs/ADMINISTRATION.md for modes, approval requirements and limitations.
 
+Package-owned durable approval tickets, independent fact-change approval,
+and protected static/dynamic publication are available through the
+configured administrative services. See [APPROVALS.md](docs/APPROVALS.md).
+
 ## Authorized resource service types
 
 Define a resource-specific AbilityMarker, construct an AuthorizedPolicy
@@ -370,7 +374,10 @@ tests at a real application database. No automatic application database resets.
 
 Run `scripts/validate-release.sh` for the integrated pre-release suite,
 including generated policy/SQL cases, bounded parser mutation fuzzing,
-upgrade fixture, stress/fault baseline and exact lockfile advisory matching.
+upgrade fixture, stress/fault baseline, LLVM libFuzzer and exact lockfile
+advisory matching. A verified local source bundle can be created from a
+clean commit with `scripts/package-source.sh`; registry publication is
+still disabled.
 See [RELEASE-GATES.md](docs/RELEASE-GATES.md) for the automated and manual gates.
 
 ## Documentation and readiness

@@ -1,0 +1,10 @@
+object invoices discriminator kind;
+field total integer amount; field owner integer owner_id;
+field locked boolean closed; field state text label;
+field key uuid guid; ability read view; ability write edit;
+allow read when total >= -1 and owner == principal(user) or state == "ready";
+deny read when locked == true;
+require read when not (key != uuid("00000000-0000-0000-0000-00000000002a"));
+allow write when owner == principal(user);
+read_field read total allow when true;
+write_field write total allow when total <= 100;

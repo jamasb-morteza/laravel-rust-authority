@@ -1,0 +1,3 @@
+object x discriminator kind;
+field foo integer amount;
+ability read view; allow read when not (foo >= ;

@@ -17,11 +17,12 @@ cargo test -p laravel-authority --no-default-features --features derive --locked
 cargo doc --workspace --all-features --no-deps --locked
 scripts/test-consumer.sh
 scripts/test-distributed.sh
-for test in workers::native_revision_worker metrics::authorization_observability operator::guarded_operator_workflows release::generated_native_sql_equivalence release::forward_migration_preserves_security_state; do
+for test in workers::native_revision_worker metrics::authorization_observability operator::guarded_operator_workflows release::generated_native_sql_equivalence release::forward_migration_preserves_security_state approvals::durable_administrative_approvals; do
     scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact "$test"
 done
 scripts/test-references.sh
 scripts/bench-distributed.py
+scripts/fuzz-manifest.sh
 scripts/audit-dependencies.py
 printf '\nAUTOMATED_PRE_RELEASE_CHECKS=PASS\n'
 printf 'Publication remains subject to manual release gates (docs/RELEASE-GATES.md).\n'

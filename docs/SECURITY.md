@@ -262,3 +262,15 @@ request scope and independent approval where required, and commits the
 operator audit before returning reports. Host verification of exact
 approval evidence and real-person independence remains mandatory. Raw
 inspection and audit readers remain trusted-only. See GUARDED-OPERATORS.md.
+
+
+Configured role/fact services support exact single-use approval tickets
+and PublicationAdministration requires them. Issuance/consumption use
+live independent actors, exact typed command digest, same boundary/version/
+reviewed revision, bounded database-clock expiry and existing audit locks.
+Intervening revision invalidates every prior ticket. Failed mutations
+roll consumption back; terminal state cannot be rewritten by ordinary
+SQL. Host verifies real-person independence, exact scope and deployed
+static artifact identity. Raw privileged maintenance and database owner
+remain trusted. Diagnostic-read operator approval still uses host evidence.
+See APPROVALS.md; independent security review remains a release gate.

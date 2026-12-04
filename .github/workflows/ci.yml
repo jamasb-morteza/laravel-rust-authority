@@ -24,5 +24,16 @@ jobs:
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact operator::guarded_operator_workflows
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact release::generated_native_sql_equivalence
       - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact release::forward_migration_preserves_security_state
+      - run: scripts/test-postgres.sh cargo test --locked -p authority-laravel --all-features --test postgres -- --ignored --exact approvals::durable_administrative_approvals
       - run: scripts/test-references.sh
       - run: scripts/audit-dependencies.py
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y clang libclang-rt-dev
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      - run: scripts/fuzz-manifest.sh

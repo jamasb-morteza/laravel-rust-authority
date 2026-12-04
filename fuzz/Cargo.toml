@@ -1,0 +1,19 @@
+[package]
+name = "authority-manifest-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+authority-core = { path = "../crates/authority-core", features = ["dynamic-policy"] }
+
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = false
+panic = "abort"

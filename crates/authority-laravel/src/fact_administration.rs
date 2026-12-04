@@ -1,7 +1,9 @@
 //! Guarded changes to authorization facts. Uses a separately configured native
 //! versioned administrative policy, the same writer and the same store internals.
 use crate::{
-    DelegationDepth, GrantId, GrantTerms, RelationshipSubject, RoleId, VersionedPolicy,
+    ApprovalPolicy, ApprovalTicket, ApprovalUse, DelegationDepth, GrantId, GrantTerms,
+    RelationshipSubject, RoleId, VersionedPolicy,
+    approval::{self, Command},
     grants::{RootGrant, issue_root, revoke_grant},
     lower,
     mutation::execute_select,
@@ -37,7 +39,7 @@ pub enum FactAdminAction {
 }
 
 impl FactAdminAction {
-    fn audit_key(self) -> &'static str {
+    pub(crate) fn audit_key(self) -> &'static str {
         match self {
             Self::DirectAllow => "direct_allowed",
             Self::DirectDeny => "direct_denied",
@@ -130,6 +132,7 @@ pub struct FactAdministration<A: Resource, R: Resource> {
     policy: VersionedPolicy<A>,
     catalog: PermissionCatalog<R>,
     action: FactAdminAction,
+    approval: Option<ApprovalPolicy<A>>,
 }
 
 impl<A: Resource, R: Resource> FactAdministration<A, R> {
@@ -149,7 +152,140 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
             policy,
             catalog,
             action,
+            approval: None,
         })
+    }
+
+    /// Configure an independent approval row policy. The ordinary change()
+    /// entry point refuses to execute without a ticket when configured.
+    pub fn require_approval(mut self, approval: ApprovalPolicy<A>) -> laravel::Result<Self> {
+        approval.compatible(&self.policy)?;
+        self.approval = Some(approval);
+        Ok(self)
+    }
+
+    fn command(
+        &self,
+        admin_target: ResourceId<A>,
+        change: &FactChange<R>,
+    ) -> laravel::Result<Command> {
+        if change.action() != self.action {
+            return Err(abort_with(403, "Administrative action is not configured"));
+        }
+        let mut c = Command::new("static_fact");
+        c.push(A::AUTHORITY_KEY);
+        c.push(admin_target.value().revision_key());
+        c.push(R::AUTHORITY_KEY);
+        c.push(change.action().audit_key());
+        let ability_key = |ability| {
+            self.catalog
+                .key_for(ability)
+                .ok_or_else(|| abort_with(422, "Unmapped permission"))
+        };
+        match *change {
+            FactChange::DirectPermission {
+                principal,
+                ability,
+                effect,
+            } => {
+                c.identity(principal);
+                c.push(ability_key(ability)?);
+                c.effect(effect);
+            }
+            FactChange::RolePermission {
+                role,
+                ability,
+                grant,
+            } => {
+                c.integer(role.get());
+                c.push(ability_key(ability)?);
+                c.boolean(grant);
+            }
+            FactChange::Relationship {
+                subject,
+                relation,
+                object,
+                grant,
+            } => {
+                c.subject(subject);
+                c.push(relation);
+                c.identity(object);
+                c.boolean(grant);
+            }
+            FactChange::IssueGrant {
+                target,
+                ability,
+                subject,
+                terms,
+            } => {
+                c.push(target.value().revision_key());
+                c.push(ability_key(ability)?);
+                c.subject(subject);
+                c.terms(terms);
+            }
+            FactChange::RevokeGrant { id } => {
+                c.integer(id.get());
+            }
+        }
+        Ok(c)
+    }
+
+    pub async fn approve_change<F>(
+        &self,
+        requester: &AuthorizationContext,
+        approver: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: FactChange<R>,
+        ttl: u32,
+        verify: F,
+    ) -> laravel::Result<ApprovalTicket>
+    where
+        F: AsyncFnOnce(
+            &mut AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &FactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        let policy = self
+            .approval
+            .as_ref()
+            .ok_or_else(|| abort_with(403, "Approval policy not configured"))?;
+        let command = self.command(admin_target, &change)?;
+        if !independent_fact(approver.actor(), &change) {
+            return Err(abort_with(403, "Independent approval required"));
+        }
+        approval::issue(
+            self.policy.authority(),
+            self.policy.version(),
+            &policy.workflow,
+            requester,
+            approver,
+            &command,
+            ttl,
+            async |tx, revision| {
+                if !unaffected_independent_fact(tx, requester.actor(), &change).await?
+                    || !unaffected_independent_fact(tx, approver.actor(), &change).await?
+                {
+                    return Ok(false);
+                }
+
+                if !approval::guard(tx, &self.policy, requester, admin_target, revision, true)
+                    .await?
+                    || !policy.guard(tx, approver, admin_target, revision).await?
+                    || !verify(tx, requester, approver, admin_target, &change).await?
+                {
+                    return Ok(false);
+                }
+                Ok(
+                    approval::guard(tx, &self.policy, requester, admin_target, revision, false)
+                        .await?
+                        && policy.guard(tx, approver, admin_target, revision).await?,
+                )
+            },
+        )
+        .await
     }
 
     /// Revalidate the exact administrative target with the shared policy IR
@@ -178,6 +314,58 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
             &FactChange<R>,
         ) -> laravel::Result<bool>,
     {
+        self.change_inner(context, admin_target, change, None, verify)
+            .await
+    }
+
+    pub async fn change_approved<F>(
+        &self,
+        context: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: FactChange<R>,
+        ticket: ApprovalUse,
+        verify: F,
+    ) -> laravel::Result<FactChangeResult>
+    where
+        F: AsyncFnOnce(
+            &mut AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &FactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        self.change_inner(
+            context,
+            admin_target,
+            change,
+            Some(ticket),
+            async |tx, requester, target, change| {
+                verify(tx, requester, &ticket.approver, target, change).await
+            },
+        )
+        .await
+    }
+
+    async fn change_inner<F>(
+        &self,
+        context: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: FactChange<R>,
+        ticket: Option<ApprovalUse>,
+        verify: F,
+    ) -> laravel::Result<FactChangeResult>
+    where
+        F: AsyncFnOnce(
+            &mut AnyTransaction<'_>,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &FactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        if self.approval.is_some() != ticket.is_some() {
+            return Err(abort_with(403, "Durable approval required"));
+        }
         if change.action() != self.action {
             return Err(abort_with(403, "Administrative action is not configured"));
         }
@@ -225,6 +413,15 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
                 execute_select(tx,&authorized.to_sql()?).await?.len()!=1 {
                 return Err(abort_with(403,"Administrative policy denied"));
             }
+            if let (Some(approval_policy),Some(ticket))=(&self.approval,ticket) {
+                if !unaffected_independent_fact(tx,ticket.approver.actor(),&change).await? ||
+                    ticket.approver.boundary()!=boundary ||
+                    !approval_policy.guard(tx,&ticket.approver,admin_target,revision).await? {
+                    return Err(abort_with(403,"Independent approval denied"));
+                }
+                approval::consume(tx,authority,self.policy.version(),&approval_policy.workflow,context,ticket,
+                    &self.command(admin_target,&change)?,revision).await?;
+            }
             match change {
                 FactChange::DirectPermission{principal,ability,effect}=>{
                     change_direct_permission(tx,boundary,&self.catalog,principal,ability,effect).await?;
@@ -269,5 +466,33 @@ impl<A: Resource, R: Resource> FactAdministration<A, R> {
             }
             Ok(FactChangeResult::Changed)
         }).await
+    }
+}
+
+// Direct affected identities cannot approve their own change. Indirect role
+// membership/userset benefit and revoke-grant ownership require host review.
+async fn unaffected_independent_fact<R: Resource>(
+    tx: &mut db::AnyTransaction<'_>,
+    actor: EntityIdentity,
+    change: &FactChange<R>,
+) -> laravel::Result<bool> {
+    if !independent_fact(actor, change) {
+        return Ok(false);
+    }
+    match *change {
+        FactChange::RolePermission { role, .. } => approval::unaffected_role(tx, actor, role).await,
+        FactChange::RevokeGrant { id } => approval::unaffected_grant(tx, actor, id).await,
+        _ => Ok(true),
+    }
+}
+
+fn independent_fact<R: Resource>(approver: EntityIdentity, change: &FactChange<R>) -> bool {
+    match *change {
+        FactChange::DirectPermission { principal, .. } => principal != approver,
+        FactChange::Relationship {
+            subject, object, ..
+        } => subject.parts().0 != approver && object != approver,
+        FactChange::IssueGrant { subject, .. } => subject.parts().0 != approver,
+        _ => true,
     }
 }

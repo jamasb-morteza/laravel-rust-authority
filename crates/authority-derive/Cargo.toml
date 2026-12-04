@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Typed resource and entity derives for Authority"
 
 [lib]
 proc-macro = true

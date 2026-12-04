@@ -50,8 +50,9 @@ this exact workflow/candidate/IDs, real-person independence (including
 aliases/controlled identities), and any additional contextual limits.
 Never use a production verifier that unconditionally returns true.
 Host verification of approval evidence is mandatory, including freshness
-and replay policy. This package does not create, persist, consume or
-revoke approval tickets. The callback must not perform writes, consume
+and replay policy. This diagnostic-read workflow does not create, persist, consume or
+revoke its approval tickets. Package-owned durable mutation approvals
+are available separately (APPROVALS.md). The callback must not perform writes, consume
 approval records, open independent authorization transactions or perform
 external effects. Use host-owned read-only approval verification here.
 Existing role-assignment approval consumption has a different contract.

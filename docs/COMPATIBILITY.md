@@ -15,9 +15,9 @@ compatibility claim.
 Consumer installs the facade; default-features=false excludes Laravel.
 Independent Cargo consumer compiles through the facade and runs core-only.
 Before first release breaking API/schema changes are permitted. Current
-initial migrations target fresh databases. The additive seventh migration
-is tested against the populated historical six-migration state with native
-migrate, including idempotent rerun and preserved authorization/audit state.
+initial migrations target fresh databases. The additive seventh and eighth migrations are tested against the
+populated historical six-migration state with native migrate, including
+idempotent rerun and preserved authorization/audit state.
 Never automatically reset a host database; broader supported-version and
 backup/restore upgrade contracts and registry packaging remain planned.
 

@@ -1,9 +1,11 @@
 //! Immutable published runtime manifests. One authoritative version,
 //! one compiler, one audited revision transaction.
 use crate::{
-    Authority, AuthorizedQuery, DelegationDepth, FactAdminAction, FactChangeResult, FieldRule,
-    GrantId, GrantTerms, MetricOperation, MutationPatch, MutationPolicy, ProjectedRow,
-    RelationshipSubject, RoleId, VersionedPolicy,
+    ApprovalPolicy, ApprovalTicket, ApprovalUse, Authority, AuthorizedQuery, DelegationDepth,
+    FactAdminAction, FactChangeResult, FieldRule, GrantId, GrantTerms, MetricOperation,
+    MutationPatch, MutationPolicy, ProjectedRow, PublicationAdministration, RelationshipSubject,
+    RoleId, StaticRelease, VersionedPolicy,
+    approval::{self, Command},
     audit::AuditMeta,
     fields::project,
     grants::{RootGrant, issue_root},
@@ -52,6 +54,15 @@ impl PreparedDynamicManifest {
     pub const fn resource_type(&self) -> &'static str {
         self.resource_type
     }
+    /// Trusted reviewer access to the exact validated candidate source.
+    /// Never expose policy logic to untrusted request callers.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn storage_contract(&self) -> &str {
+        &self.storage_contract
+    }
 }
 
 /// A permission that will retain its exact identity and all attached facts.
@@ -93,8 +104,27 @@ impl RetentionPreview {
     pub fn permissions(&self) -> &[RetainedPermission] {
         &self.permissions
     }
+    /// Read-only candidate snapshot for an independently authorized reviewer.
+    pub fn manifests(&self) -> &[PreparedDynamicManifest] {
+        &self.manifests
+    }
 }
 
+/// Exact complete snapshot, with explicit reset or retention semantics.
+pub enum DynamicSnapshot<'a> {
+    Replace {
+        version: i64,
+        manifests: &'a [PreparedDynamicManifest],
+        reset_permissions: bool,
+    },
+    Retain(&'a RetentionPreview),
+}
+pub struct DynamicRelease<'a> {
+    pub artifact_sha256: [u8; 32],
+    pub snapshot: DynamicSnapshot<'a>,
+}
+
+#[derive(Clone, Copy)]
 enum PublicationMode {
     Empty,
     Reset,
@@ -352,10 +382,37 @@ impl DynamicSchemaRegistry {
         manifests: &[PreparedDynamicManifest],
         mode: PublicationMode,
     ) -> laravel::Result<()> {
+        self.publish_checked(
+            boundary,
+            expected,
+            version,
+            manifests,
+            mode,
+            AuditMeta::maintenance("dynamic_schemas_published"),
+            async |_, _| Ok(()),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn publish_checked<F>(
+        &self,
+        boundary: AuthorizationBoundary,
+        expected: i64,
+        version: i64,
+        manifests: &[PreparedDynamicManifest],
+        mode: PublicationMode,
+        meta: AuditMeta,
+        verify: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(&mut db::AnyTransaction<'_>, i64) -> laravel::Result<()>,
+    {
         self.validate_release(expected, version, manifests)?;
         let boundary_key = boundary.key();
-        self.authority.revisions().mutate_recorded(boundary,AuditMeta::maintenance("dynamic_schemas_published"),async |tx| {
+        self.authority.revisions().mutate_recorded(boundary,meta,async |tx| {
             let revision=current_revision(tx,boundary,expected).await?;
+            verify(tx,revision).await?;
             let active_prefix=format!("dynamic.v{expected}.%");
             let mut retained=BTreeMap::new();
             match mode {
@@ -406,6 +463,169 @@ impl DynamicSchemaRegistry {
             if !retained.is_empty(){return Err(abort_with(409,"Incomplete retention mapping"));}
             Ok(())
         }).await
+    }
+
+    fn guarded_snapshot<'a, A: Resource>(
+        &self,
+        admin: &PublicationAdministration<A>,
+        boundary: AuthorizationBoundary,
+        target: ResourceId<A>,
+        release: &DynamicRelease<'a>,
+    ) -> laravel::Result<(i64, &'a [PreparedDynamicManifest], PublicationMode, Command)> {
+        if !Arc::ptr_eq(&self.authority.registry, &admin.policy.authority().registry)
+            || self.authority.connection != admin.policy.authority().connection
+        {
+            return Err(abort_with(422, "Publication configuration mismatch"));
+        }
+        let expected = admin.version();
+        let (version, manifests, mode) = match &release.snapshot {
+            DynamicSnapshot::Replace {
+                version,
+                manifests,
+                reset_permissions,
+            } => (
+                *version,
+                *manifests,
+                if *reset_permissions {
+                    PublicationMode::Reset
+                } else {
+                    PublicationMode::Empty
+                },
+            ),
+            DynamicSnapshot::Retain(preview) => {
+                if preview.boundary != boundary
+                    || preview.expected != expected
+                    || !Arc::ptr_eq(&self.authority.registry, &preview.authority.registry)
+                    || self.authority.connection != preview.authority.connection
+                {
+                    return Err(abort_with(422, "Retention preview configuration mismatch"));
+                }
+                (
+                    preview.version,
+                    preview.manifests.as_slice(),
+                    PublicationMode::Retain(preview.revision),
+                )
+            }
+        };
+        self.validate_release(expected, version, manifests)?;
+        let mut command = admin.command(
+            "dynamic_publication",
+            target,
+            StaticRelease {
+                version,
+                artifact_sha256: release.artifact_sha256,
+            },
+        )?;
+        match mode {
+            PublicationMode::Empty => command.push("empty"),
+            PublicationMode::Reset => command.push("reset"),
+            PublicationMode::Retain(revision) => {
+                command.push("retain");
+                command.integer(revision);
+            }
+        }
+        command.integer(manifests.len() as i64);
+        for m in manifests {
+            command.push(m.resource_type);
+            command.push(&m.object_key);
+            command.push(&m.source);
+            command.push(&m.storage_contract);
+            command.integer(i64::from(m.id_kind));
+        }
+        Ok((version, manifests, mode, command))
+    }
+
+    /// Issue only for the exact prepared snapshot and deployment artifact.
+    /// The verifier must review the release (including permission reset or
+    /// retention), current membership and independent actual actors.
+    // Keep all security inputs explicit at the transaction boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn approve_release<A: Resource, F>(
+        &self,
+        admin: &PublicationAdministration<A>,
+        requester: &AuthorizationContext,
+        approver: &AuthorizationContext,
+        target: ResourceId<A>,
+        release: &DynamicRelease<'_>,
+        ttl: u32,
+        verify: F,
+    ) -> laravel::Result<ApprovalTicket>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicRelease<'_>,
+        ) -> laravel::Result<bool>,
+    {
+        let (_, _, mode, command) =
+            self.guarded_snapshot(admin, requester.boundary(), target, release)?;
+        admin
+            .approve_command(
+                requester,
+                approver,
+                target,
+                &command,
+                ttl,
+                async |tx, revision| {
+                    if matches!(mode,PublicationMode::Retain(r) if r!=revision) {
+                        return Err(abort_with(409, "Retention preview is stale"));
+                    }
+                    verify(tx, requester, approver, target, release).await
+                },
+            )
+            .await
+    }
+
+    pub async fn publish_approved<A: Resource, F>(
+        &self,
+        admin: &PublicationAdministration<A>,
+        requester: &AuthorizationContext,
+        target: ResourceId<A>,
+        release: &DynamicRelease<'_>,
+        ticket: ApprovalUse,
+        verify: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicRelease<'_>,
+        ) -> laravel::Result<bool>,
+    {
+        self.authority.validate_context(requester)?;
+        let boundary = requester.boundary();
+        let (version, manifests, mode, command) =
+            self.guarded_snapshot(admin, boundary, target, release)?;
+        self.publish_checked(
+            boundary,
+            admin.version(),
+            version,
+            manifests,
+            mode,
+            AuditMeta::guarded(
+                "dynamic_schemas_published",
+                requester.actor(),
+                Some((A::AUTHORITY_KEY, target.value().revision_key())),
+            ),
+            async |tx, revision| {
+                admin
+                    .consume_command(
+                        tx,
+                        requester,
+                        target,
+                        ticket,
+                        &command,
+                        revision,
+                        async |tx| verify(tx, requester, &ticket.approver, target, release).await,
+                    )
+                    .await
+            },
+        )
+        .await
     }
 
     /// Trusted historical inspection. Never return this source to an
@@ -1202,6 +1422,7 @@ pub struct DynamicFactAdministration<A: Resource, R: Resource> {
     policy: VersionedPolicy<A>,
     target: DynamicPolicy<R>,
     action: FactAdminAction,
+    approval: Option<ApprovalPolicy<A>>,
 }
 impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
     pub fn new(
@@ -1226,6 +1447,7 @@ impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
             policy,
             target,
             action,
+            approval: None,
         })
     }
 
@@ -1237,6 +1459,130 @@ impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
     }
     pub fn version(&self) -> i64 {
         self.target.version()
+    }
+
+    pub fn require_approval(mut self, approval: ApprovalPolicy<A>) -> laravel::Result<Self> {
+        approval.compatible(&self.policy)?;
+        self.approval = Some(approval);
+        Ok(self)
+    }
+
+    fn command(
+        &self,
+        admin_target: ResourceId<A>,
+        change: &DynamicFactChange<R>,
+    ) -> laravel::Result<Command> {
+        if change.action() != self.action {
+            return Err(abort_with(403, "Dynamic administrative action mismatch"));
+        }
+        let mut c = Command::new("dynamic_fact");
+        c.push(A::AUTHORITY_KEY);
+        c.push(admin_target.value().revision_key());
+        c.push(R::AUTHORITY_KEY);
+        c.push(self.target.object_key());
+        c.push(self.target.logical_ability());
+        c.push(change.action().audit_key());
+        match *change {
+            DynamicFactChange::DirectPermission { principal, effect } => {
+                c.identity(principal);
+                c.effect(effect);
+            }
+            DynamicFactChange::RolePermission { role, grant } => {
+                c.integer(role.get());
+                c.boolean(grant);
+            }
+            DynamicFactChange::Relationship {
+                target,
+                subject,
+                grant,
+            } => {
+                c.push(target.value().revision_key());
+                c.subject(subject);
+                c.boolean(grant);
+            }
+            DynamicFactChange::IssueGrant {
+                target,
+                subject,
+                terms,
+            } => {
+                c.push(target.value().revision_key());
+                c.subject(subject);
+                c.terms(terms);
+            }
+            DynamicFactChange::RevokeGrant { id } => {
+                c.integer(id.get());
+            }
+        }
+        Ok(c)
+    }
+
+    pub async fn approve_change<F>(
+        &self,
+        requester: &AuthorizationContext,
+        approver: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: DynamicFactChange<R>,
+        ttl: u32,
+        verify: F,
+    ) -> laravel::Result<ApprovalTicket>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicFactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        let policy = self
+            .approval
+            .as_ref()
+            .ok_or_else(|| abort_with(403, "Approval policy not configured"))?;
+        let command = self.command(admin_target, &change)?;
+        if requester.boundary() != self.target.boundary
+            || !independent_dynamic_fact(approver.actor(), &change)
+        {
+            return Err(abort_with(403, "Independent dynamic approval required"));
+        }
+        approval::issue(
+            self.policy.authority(),
+            self.policy.version(),
+            &policy.workflow,
+            requester,
+            approver,
+            &command,
+            ttl,
+            async |tx, revision| {
+                if !unaffected_independent_dynamic_fact(tx, requester.actor(), &change).await?
+                    || !unaffected_independent_dynamic_fact(tx, approver.actor(), &change).await?
+                {
+                    return Ok(false);
+                }
+
+                if !approval::guard(tx, &self.policy, requester, admin_target, revision, true)
+                    .await?
+                    || !policy.guard(tx, approver, admin_target, revision).await?
+                {
+                    return Ok(false);
+                }
+                match change {
+                    DynamicFactChange::Relationship { target, .. }
+                    | DynamicFactChange::IssueGrant { target, .. } => {
+                        self.target.lock_object(tx, target).await?
+                    }
+                    _ => {}
+                }
+                if !verify(tx, requester, approver, admin_target, &change).await? {
+                    return Ok(false);
+                }
+                Ok(
+                    approval::guard(tx, &self.policy, requester, admin_target, revision, false)
+                        .await?
+                        && policy.guard(tx, approver, admin_target, revision).await?,
+                )
+            },
+        )
+        .await
     }
 
     /// The verifier is trusted host code. Check exact admin target mapping,
@@ -1259,6 +1605,58 @@ impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
             &DynamicFactChange<R>,
         ) -> laravel::Result<bool>,
     {
+        self.change_inner(context, admin_target, change, None, verify)
+            .await
+    }
+
+    pub async fn change_approved<F>(
+        &self,
+        context: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: DynamicFactChange<R>,
+        ticket: ApprovalUse,
+        verify: F,
+    ) -> laravel::Result<FactChangeResult>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicFactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        self.change_inner(
+            context,
+            admin_target,
+            change,
+            Some(ticket),
+            async |tx, requester, target, change| {
+                verify(tx, requester, &ticket.approver, target, change).await
+            },
+        )
+        .await
+    }
+
+    async fn change_inner<F>(
+        &self,
+        context: &AuthorizationContext,
+        admin_target: ResourceId<A>,
+        change: DynamicFactChange<R>,
+        ticket: Option<ApprovalUse>,
+        verify: F,
+    ) -> laravel::Result<FactChangeResult>
+    where
+        F: AsyncFnOnce(
+            &mut db::AnyTransaction<'_>,
+            &AuthorizationContext,
+            ResourceId<A>,
+            &DynamicFactChange<R>,
+        ) -> laravel::Result<bool>,
+    {
+        if self.approval.is_some() != ticket.is_some() {
+            return Err(abort_with(403, "Durable approval required"));
+        }
         if context.boundary() != self.target.boundary || change.action() != self.action {
             return Err(abort_with(403, "Dynamic administrative scope mismatch"));
         }
@@ -1336,8 +1734,46 @@ impl<A: Resource, R: Resource> DynamicFactAdministration<A, R> {
                     execute_select(tx,&query.to_sql()?).await?.len()!=1 {
                     return Err(abort_with(403,"Dynamic administrative policy denied"));
                 }
+                if let (Some(approval_policy),Some(ticket))=(&self.approval,ticket) {
+                    if !unaffected_independent_dynamic_fact(tx,ticket.approver.actor(),&change).await? ||
+                        ticket.approver.boundary()!=boundary ||
+                        !approval_policy.guard(tx,&ticket.approver,admin_target,revision).await? {
+                        return Err(abort_with(403,"Independent dynamic approval denied"));
+                    }
+                    approval::consume(tx,authority,self.policy.version(),&approval_policy.workflow,context,ticket,
+                        &self.command(admin_target,&change)?,revision).await?;
+                }
                 self.target.apply_fact(tx,change).await
             }).await
+    }
+}
+
+async fn unaffected_independent_dynamic_fact<R: Resource>(
+    tx: &mut db::AnyTransaction<'_>,
+    actor: EntityIdentity,
+    change: &DynamicFactChange<R>,
+) -> laravel::Result<bool> {
+    if !independent_dynamic_fact(actor, change) {
+        return Ok(false);
+    }
+    match *change {
+        DynamicFactChange::RolePermission { role, .. } => {
+            approval::unaffected_role(tx, actor, role).await
+        }
+        DynamicFactChange::RevokeGrant { id } => approval::unaffected_grant(tx, actor, id).await,
+        _ => Ok(true),
+    }
+}
+
+fn independent_dynamic_fact<R: Resource>(
+    approver: EntityIdentity,
+    change: &DynamicFactChange<R>,
+) -> bool {
+    match *change {
+        DynamicFactChange::DirectPermission { principal, .. } => principal != approver,
+        DynamicFactChange::Relationship { subject, .. }
+        | DynamicFactChange::IssueGrant { subject, .. } => subject.parts().0 != approver,
+        _ => true,
     }
 }
 

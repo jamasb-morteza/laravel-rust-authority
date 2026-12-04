@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check exact public registry packages from both committed lockfiles.
+"""Check exact public registry packages from committed lockfiles.
 
 OSV querybatch (https://google.github.io/osv.dev/post-v1-querybatch/).
 Only registry names and versions are transmitted. No workspace names,
@@ -15,7 +15,7 @@ import tomllib
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-LOCKS = [ROOT / "Cargo.lock", ROOT / "examples/reference-app/Cargo.lock"]
+LOCKS = [ROOT / "Cargo.lock", ROOT / "examples/reference-app/Cargo.lock", ROOT / "fuzz/Cargo.lock"]
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 URL = "https://api.osv.dev/v1/querybatch"
 

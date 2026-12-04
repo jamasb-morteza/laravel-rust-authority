@@ -8,12 +8,14 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 license = "MIT"
+repository = "https://github.com/jamasb-morteza/larave-rust-authority"
+readme = "README.md"
 
 [workspace.dependencies]
-authority-derive = { path = "crates/authority-derive" }
-authority-core = { path = "crates/authority-core" }
-authority-relational = { path = "crates/authority-relational" }
-authority-laravel = { path = "crates/authority-laravel" }
+authority-derive = { version = "=0.1.0", path = "crates/authority-derive" }
+authority-core = { version = "=0.1.0", path = "crates/authority-core" }
+authority-relational = { version = "=0.1.0", path = "crates/authority-relational" }
+authority-laravel = { version = "=0.1.0", path = "crates/authority-laravel" }
 laravel = { package = "laravel-rust", version = "=0.1.5", default-features = false, features = ["database-postgres"] }
 
 [profile.dev]

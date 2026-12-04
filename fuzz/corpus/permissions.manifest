@@ -1,0 +1,5 @@
+object invoices discriminator kind;
+field total integer amount; field owner integer owner_id;
+ability read view; permission read relationships grants;
+allow read when total >= 0;
+require read when owner == principal(user);

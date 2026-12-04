@@ -1,7 +1,8 @@
 //! Narrow, explicitly delegated role assignment administration.
 //! Trusted provisioning remains distinct from request-facing administration.
 use crate::{
-    Authority, RoleId,
+    ApprovalTicket, ApprovalUse, Authority, RoleId,
+    approval::{self, Command},
     rbac::{change_role, require_role},
     revision::{Eligibility, require_identity},
 };
@@ -74,6 +75,8 @@ pub enum RoleAdminDecision {
     Verified,
     /// Host-verified independent approver for this exact change.
     ApprovedBy(AuthorizationContext),
+    /// A durable exact-command ticket, consumed in the mutation transaction.
+    ApprovedWithTicket(ApprovalUse),
 }
 
 /// A guarded role-assignment interface tied to the host's immutable policy
@@ -82,13 +85,77 @@ pub enum RoleAdminDecision {
 pub struct RoleAdministration {
     authority: Authority,
     version: i64,
+    durable_approval: bool,
 }
 impl RoleAdministration {
     pub fn new(authority: Authority, version: i64) -> laravel::Result<Self> {
         if version <= 0 {
             return Err(abort_with(422, "Invalid administrative policy version"));
         }
-        Ok(Self { authority, version })
+        Ok(Self {
+            authority,
+            version,
+            durable_approval: false,
+        })
+    }
+
+    /// Enforce package-owned single-use tickets for all changes through this
+    /// configured service, including roles with the Manage capability.
+    pub fn require_durable_approval(mut self) -> Self {
+        self.durable_approval = true;
+        self
+    }
+
+    /// The distinct approver reviews the exact role operation. Host verifier
+    /// must establish actual independence, authentication and target scope.
+    pub async fn approve_change<F>(
+        &self,
+        requester: &AuthorizationContext,
+        approver: &AuthorizationContext,
+        change: RoleChange,
+        ttl: u32,
+        verify: F,
+    ) -> laravel::Result<ApprovalTicket>
+    where
+        F: AsyncFnOnce(
+            &mut AnyTransaction<'_>,
+            &AuthorizationContext,
+            &AuthorizationContext,
+            RoleChange,
+        ) -> laravel::Result<bool>,
+    {
+        let (target, role, _) = change.parts();
+        let boundary = requester.boundary();
+        if target.boundary() != boundary
+            || target == requester.actor()
+            || target == approver.actor()
+        {
+            return Err(abort_with(403, "Independent role approval required"));
+        }
+        let command = role_command(change);
+        approval::issue(
+            &self.authority,
+            self.version,
+            "role_administration",
+            requester,
+            approver,
+            &command,
+            ttl,
+            async |tx, _| {
+                require_identity(tx, boundary, target, Eligibility::Principal).await?;
+                require_role(tx, &boundary.key(), role).await?;
+                if !matches!(
+                    current_mode(tx, boundary, requester.actor(), role).await?,
+                    Some(RoleAdminMode::Manage | RoleAdminMode::ManageWithApproval)
+                ) || current_mode(tx, boundary, approver.actor(), role).await?
+                    != Some(RoleAdminMode::Approve)
+                {
+                    return Ok(false);
+                }
+                verify(tx, requester, approver, change).await
+            },
+        )
+        .await
     }
 
     /// Verify and change exactly one role assignment in the same root writer
@@ -171,8 +238,9 @@ impl RoleAdministration {
                         return Err(abort_with(403, "Role administration denied"));
                     }
                     match verify(tx, context, change).await? {
-                        RoleAdminDecision::Verified if mode == Some(RoleAdminMode::Manage) => {}
-                        RoleAdminDecision::ApprovedBy(approval) => {
+                        RoleAdminDecision::Verified
+                            if !self.durable_approval && mode == Some(RoleAdminMode::Manage) => {}
+                        RoleAdminDecision::ApprovedBy(approval) if !self.durable_approval => {
                             self.authority.validate_context(&approval)?;
                             crate::lifecycle::require_live_context(tx, &approval).await?;
                             let approver = approval.actor();
@@ -186,6 +254,29 @@ impl RoleAdministration {
                             }
                             crate::audit::record_approver(tx, boundary, approver).await?;
                         }
+                        RoleAdminDecision::ApprovedWithTicket(ticket) => {
+                            let approver = ticket.approver.actor();
+                            if ticket.approver.boundary() != boundary
+                                || approver == target
+                                || current_mode(tx, boundary, approver, role).await?
+                                    != Some(RoleAdminMode::Approve)
+                            {
+                                return Err(abort_with(403, "Independent role approval required"));
+                            }
+                            let revision =
+                                crate::revision::current_revision(tx, boundary, version).await?;
+                            approval::consume(
+                                tx,
+                                &self.authority,
+                                version,
+                                "role_administration",
+                                context,
+                                ticket,
+                                &role_command(change),
+                                revision,
+                            )
+                            .await?;
+                        }
                         _ => return Err(abort_with(403, "Role administration denied")),
                     }
                     crate::lifecycle::require_live_context(tx, context).await?;
@@ -194,6 +285,15 @@ impl RoleAdministration {
             )
             .await
     }
+}
+
+fn role_command(change: RoleChange) -> Command {
+    let (target, role, assign) = change.parts();
+    let mut command = Command::new("role_change");
+    command.identity(target);
+    command.integer(role.get());
+    command.boolean(assign);
+    command
 }
 
 // One shared check for the initiating administrator and any approver. No

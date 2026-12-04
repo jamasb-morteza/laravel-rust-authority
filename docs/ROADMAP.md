@@ -667,3 +667,31 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   scripts/validate-release.sh runs automated checks; RELEASE-GATES.md
   defines manual acceptance criteria. Next: resolve remaining L10/L06/
   L07/L08/L09/L12 gates and outstanding administrative workflow work.
+
+
+## Final administrative hardening (2026-12-04)
+
+- Durable tickets: additive migration 000008, exact SHA-256 typed command,
+  requester/approver identity generations, active version/reviewed revision,
+  short bounded TTL, terminal cancellation and atomic consumption with
+  existing audit mutation. Independent real-person/target checks remain
+  mandatory host verification. Strict intervening-revision invalidation.
+- Configured role and static/dynamic fact administration: independent
+  approval scopes, single-use tickets, no ticketless bypass on configured
+  services, exact fact/anchor/object binding; existing executors reused.
+- Protected static artifact version and complete dynamic snapshot
+  publication with explicit reset/retention, exact candidate binding and
+  shared atomic version/fact/audit changes. Host static artifact attestation
+  and raw trusted maintenance separation remain explicit.
+- AUTH-L06: stable-Rust LLVM libFuzzer coverage-guided parser/schema/
+  compiler campaign with corpus, dictionary and disposable build. CI
+  configured. Sanitizers, long/multi-target campaigns and DB fuzz remain open.
+- AUTH-L13: pinned versioned path dependencies, package metadata,
+  crate file inventory and locally verified clean-commit source bundle;
+  full registry archive assembly blocked by unpublished internal crates.
+  No public publication/tag/push; publish=false retained.
+- See APPROVALS.md, ADR 0032 and RELEASE-GATES.md. Remaining:
+  durable read-operator approval evidence, guarded role-definition changes,
+  production host integration, independent security review, full supply-chain/
+  license and supported-version review, optimized/long-soak/multi-host
+  validation and coordinated public registry release.

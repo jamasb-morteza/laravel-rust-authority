@@ -346,3 +346,25 @@ with the native app, provisions real authorization and audit state, upgrades
 using the current provider and repeats migrate. Existing decisions, revision,
 policy version and event history survive; the new operator audit works.
 All cases run only on disposable PostgreSQL. See RELEASE-GATES.md.
+
+
+## Durable administrative approvals and protected publication
+
+Disposable PostgreSQL: separate actual initiator/approver permissions,
+self-approval/unauthorized actor rejection, exact anchor/command mismatch,
+wrong approver, host refusal, TTL, cancellation, intervening revision,
+revocation, forced database error after ticket consumption (rollback),
+concurrent single-use execution, immutable terminal history, audit
+attribution, existing role approval modes, static artifact/version binding,
+dynamic source/reset mismatch, object/grant validity mismatch, retained
+release publication and old-scope fence. Configured guarded fact services
+reject ordinary change() without approval. The migration fixture applies
+both additive operator-audit and approval migrations with existing state.
+
+scripts/fuzz-manifest.sh builds the actual core with LLVM SanitizerCoverage
+and links system libFuzzer in a temporary directory. Corpus and dictionary
+cover row/field rules, permission declarations, literals and malformed
+syntax. It exercises parser/schema/field/compiler diagnostic and tenant/
+discriminator invariants. It is coverage-guided crash/invariant testing,
+not ASan/UBSan or comprehensive coverage of DB code. Bounded runs and
+preserved failure artifacts under target/authority-fuzz-artifacts.
