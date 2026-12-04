@@ -199,3 +199,12 @@ policy, exact dynamic target/ability/action and live host verification.
 Host owns indirect escalation, approval and scope. No automatic
 semantic equivalence or guarded schema publication claim. See
 DYNAMIC-PERMISSION-RETENTION.md.
+
+
+Field-aware search/sort/count and integer aggregation intersect row
+authorization with independent read guards for every influencing field.
+No hidden-to-NULL filtering or caller-selected SQL. Sort-only guards
+apply to count; aggregate guard applies to its own population. Redacted
+pages share the same writer statement. Hidden-value result perturbation
+is tested with unchanged visibility; no statistical privacy, timing or
+arbitrary host-SQL guarantee. See FIELD-AWARE-SEARCH.md.

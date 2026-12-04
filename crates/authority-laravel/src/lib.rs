@@ -36,6 +36,7 @@ pub use dynamic::{
     DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
+mod search;
 pub use fields::{
     FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, ProjectedRow, ReadableAttribute,
 };
@@ -48,6 +49,9 @@ pub use mutation::{
 pub use rbac::{MAX_ROLE_HIERARCHY_DEPTH, RbacStore, Role, RoleId};
 pub use relationships::{MAX_RELATIONSHIP_DEPTH, RelationshipStore, RelationshipSubject};
 pub use revision::{RevisionStore, VersionedPolicy};
+pub use search::{
+    FieldSearch, IntegerSummary, SearchFilter, SearchRequest, SearchSort, SortDirection,
+};
 
 /// Application-owned configuration and explicit native connection binding.
 #[derive(Clone)]

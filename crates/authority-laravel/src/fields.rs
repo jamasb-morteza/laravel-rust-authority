@@ -211,6 +211,15 @@ impl<R: Resource> FieldProjection<R> {
         validate_fields(&row, &fields)?;
         Ok(Self { row, fields })
     }
+    /// Search only independently readable configured fields.
+    pub async fn search(
+        &self,
+        ctx: &AuthorizationContext,
+        request: &crate::SearchRequest,
+    ) -> laravel::Result<crate::FieldSearch<'_, R>> {
+        crate::FieldSearch::new(&self.row, &self.fields, ctx, request).await
+    }
+
     pub async fn read(
         &self,
         ctx: &AuthorizationContext,
@@ -288,11 +297,43 @@ where
         field.validate(row)?;
     }
     let scope = row.query(ctx).await?;
-    let connection = scope.connection;
-    let base = scope.builder;
-    // The outer page contains only authorized IDs. Each correlated scalar
-    // subquery is independently field-filtered, including all row fences.
-    // No forbidden value is selected and decoded in the adapter.
+    let page = scope
+        .builder
+        .clone()
+        .filter(exact.map(|id| col(R::ID_FIELD).eq(value_expr(id.value().as_value()))))
+        .filter(after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value()))))
+        .select([R::ID_FIELD])
+        .order_by(R::ID_FIELD)
+        .limit(limit.min(1000));
+    project_page(
+        row,
+        &scope,
+        fields,
+        page,
+        &[(R::ID_FIELD, crate::SortDirection::Asc)],
+    )
+    .await
+}
+
+/// Compose a previously authorized page and independent field redaction
+/// into a single statement. The page carries only its guarded sort keys
+/// and ID; all values in the output use independent read predicates.
+pub(crate) async fn project_page<R: Resource>(
+    row: &VersionedPolicy<R>,
+    scope: &AuthorizedQuery<R>,
+    fields: &BTreeMap<String, &FieldRule<R>>,
+    page: db::Builder,
+    order: &[(&'static str, crate::SortDirection)],
+) -> laravel::Result<Vec<ProjectedRow<R::Id>>>
+where
+    R::Id: db::Decode,
+{
+    if fields.is_empty() || fields.len() > 64 {
+        return Err(abort_with(422, "Projection requires 1 to 64 fields"));
+    }
+    let connection = &scope.connection;
+    let base = &scope.builder;
+    let ctx = &scope.context;
     let alias = if R::TABLE == "authority_projection_page" {
         "authority_projection_page_alt"
     } else {
@@ -300,16 +341,9 @@ where
     };
     let outer_id = format!("{alias}.{}", R::ID_FIELD);
     let native_id = format!("{}.{}", R::TABLE, R::ID_FIELD);
-    let page = base
-        .clone()
-        .filter(exact.map(|id| col(R::ID_FIELD).eq(value_expr(id.value().as_value()))))
-        .filter(after.map(|id| col(R::ID_FIELD).gt(value_expr(id.value().as_value()))))
-        .select([R::ID_FIELD])
-        .order_by(R::ID_FIELD)
-        .limit(limit.min(1000));
     let mut selections = vec![db::Selection::from(outer_id.as_str())];
     for (i, field) in fields.values().enumerate() {
-        let condition = field.condition(row, ctx, &connection)?;
+        let condition = field.condition(row, ctx, connection)?;
         let visible = base
             .clone()
             .filter(col(&native_id).eq(col(&outer_id)))
@@ -322,11 +356,15 @@ where
         );
         selections.push(visible.select([field.column]).alias(format!("value_{i}")));
     }
-    let sql = connection
-        .table(db::sub(page, alias))
-        .select(selections)
-        .order_by(outer_id.as_str())
-        .to_sql()?;
+    let mut query = connection.table(db::sub(page, alias)).select(selections);
+    for (column, direction) in order {
+        let c = col(format!("{alias}.{column}"));
+        query = query.order_by(match direction {
+            crate::SortDirection::Asc => c.asc(),
+            crate::SortDirection::Desc => c.desc(),
+        });
+    }
+    let sql = query.to_sql()?;
     // Bound the composed statement as well as each individual policy.
     if sql.bindings().len() > 32_000 || sql.text().len() > 2_097_152 {
         return Err(abort_with(

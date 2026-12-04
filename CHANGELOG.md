@@ -84,3 +84,8 @@
   role/direct effects, relationships and original validity/revocation.
 - Guarded dynamic fact administration on one exact published object,
   logical ability and action, with shared trusted fact executor.
+
+
+- Field-aware static/dynamic search, typed filters, deterministic sort,
+  count, sorted redacted projection and integer summary using independent
+  read guards and native writer revision fences.

@@ -633,6 +633,18 @@ impl<R: Resource> DynamicPolicy<R> {
         self.inner.query(context).await
     }
 
+    /// Search uses logical field names from the current published manifest.
+    pub async fn search(
+        &self,
+        context: &AuthorizationContext,
+        request: &crate::SearchRequest,
+    ) -> laravel::Result<crate::FieldSearch<'_, R>> {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
+        crate::FieldSearch::new(&self.inner, &self.read_fields, context, request).await
+    }
+
     fn selected_fields(&self, names: &[&str]) -> laravel::Result<BTreeMap<String, &FieldRule<R>>> {
         if names.is_empty() || names.len() > 64 {
             return Err(abort_with(422, "Invalid field selection"));

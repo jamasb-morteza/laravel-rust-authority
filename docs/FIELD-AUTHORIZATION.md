@@ -186,8 +186,10 @@ No native inner policy, unprotected builder or detached token is exposed.
 This is bounded static and dynamic projection/redaction and single-row
 guarded UPDATE. Static field-level catalogs exist; dynamic field-specific
 RBAC/ReBAC/GBAC catalogs, delegated field grants, masks beyond Hidden,
-inference-safe field search/sort/aggregation, nullable writes,
-field-specific audit events and guarded create/delete/bulk remain open.
+nullable writes, field-specific audit events and advanced dynamic
+create/delete/bulk remain open. Bounded field-aware search, sorting,
+count and integer aggregates use the same read guards; see
+FIELD-AWARE-SEARCH.md. Static guarded CRUD is in PROTECTED-CRUD.md.
 Row ability or host maintenance is never itself a field access proof.
 No full domain-record serialization or universal field registration
 requirement. Hosts still own safe configuration, field and object

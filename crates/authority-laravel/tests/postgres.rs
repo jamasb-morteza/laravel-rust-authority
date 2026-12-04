@@ -3552,6 +3552,299 @@ async fn protected_crud_equivalence() -> laravel::Result<()> {
     Ok(())
 }
 
+// Public search interface: results are invariant under changes of hidden
+// values while row/field visibility stays fixed. All queries are live PG.
+async fn field_search_equivalence() -> laravel::Result<()> {
+    use authority_core::Compare;
+    use authority_laravel::{
+        FieldProjection, FieldRule, SearchFilter, SearchRequest, SearchSort, SortDirection,
+    };
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let conn = db::default_connection()?;
+    conn.query(
+        "INSERT INTO authority_test_composite_files (tenant_id,id,title,locked,parent_id) VALUES
+        (1,710,'alpha 100%',false,10),(1,711,'alpha 100_',false,20),
+        (1,712,'alpha 100%',true,900),(1,713,NULL,false,NULL),
+        (1,714,'ALPHA 100%',false,9223372036854775807),
+        (1,715,'alpha 100%',false,9223372036854775807),
+        (1,716,'alpha 100%',false,-99),(2,710,'alpha 100%',false,-999)",
+    )
+    .statement()
+    .await?;
+    let id = TypedField::<CompositeFile, i64>::new("id");
+    let title = TypedField::<CompositeFile, &'static str>::new("title");
+    let parent = TypedField::<CompositeFile, i64>::new("parent_id");
+    let locked = TypedField::<CompositeFile, bool>::new("locked");
+    let row = authority.policy(
+        2,
+        Ability::View,
+        vec![
+            Rule::allow(Ability::View, id.ge(710).and(id.le(716))),
+            Rule::deny(Ability::View, id.eq(716)),
+        ],
+        4,
+    )?;
+    let catalog = PermissionCatalog::<CompositeFile>::new(vec![Permission::new(
+        Ability::View,
+        "composite.field.search_total",
+    )])
+    .unwrap();
+    let rbac = authority.rbac(catalog.clone());
+    rbac.provision(b).await?;
+    rbac.grant_direct_permission(b, ctx.actor(), Ability::View)
+        .await?;
+    let projection = FieldProjection::new(
+        row,
+        vec![
+            FieldRule::new(
+                title,
+                vec![
+                    Rule::allow(Ability::View, TypedExpr::always()),
+                    Rule::deny(Ability::View, locked.eq(true)),
+                ],
+            )?,
+            FieldRule::new(parent, vec![Rule::deny(Ability::View, locked.eq(true))])?
+                .with_permissions(catalog)?,
+            FieldRule::new(locked, vec![])?,
+        ],
+    )?;
+    let contains = |text: &str| SearchRequest {
+        filters: vec![SearchFilter::Contains {
+            field: "title".into(),
+            text: text.into(),
+        }],
+        sort: vec![],
+    };
+    let matching = projection.search(&ctx, &contains("100%")).await?;
+    assert_eq!(matching.count().await?, 3);
+    assert_eq!(matching.ids_page(0, 10).await?, vec![710, 714, 715]);
+    assert_eq!(matching.ids_page(1, 1).await?, vec![714]);
+    assert_eq!(
+        projection
+            .search(&ctx, &contains("100_"))
+            .await?
+            .ids_page(0, 10)
+            .await?,
+        vec![711]
+    );
+    assert_eq!(
+        projection
+            .search(&ctx, &contains("' OR TRUE --"))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    assert_eq!(
+        projection
+            .search(&ctx, &contains("\\"))
+            .await?
+            .count()
+            .await?,
+        0
+    );
+    let null = SearchRequest {
+        filters: vec![SearchFilter::IsNull {
+            field: "title".into(),
+            is_null: true,
+        }],
+        sort: vec![],
+    };
+    assert_eq!(
+        projection
+            .search(&ctx, &null)
+            .await?
+            .ids_page(0, 10)
+            .await?,
+        vec![713]
+    );
+    let sorted = SearchRequest {
+        filters: vec![],
+        sort: vec![SearchSort {
+            field: "parent_id".into(),
+            direction: SortDirection::Desc,
+        }],
+    };
+    let sorted = projection.search(&ctx, &sorted).await?;
+    assert_eq!(sorted.ids_page(0, 10).await?, vec![713, 714, 715, 711, 710]);
+    assert_eq!(sorted.count().await?, 5);
+    let page = sorted
+        .page_fields(1, 2, &["title", "parent_id", "locked"])
+        .await?;
+    assert_eq!(
+        page.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![714, 715]
+    );
+    assert_eq!(
+        page[0].fields["parent_id"],
+        authority_laravel::FieldVisibility::Visible(Some(TransitionValue::Integer(i64::MAX)))
+    );
+    assert_eq!(
+        page[0].fields["locked"],
+        authority_laravel::FieldVisibility::Hidden
+    );
+    assert!(
+        sorted
+            .page_fields(0, 10, &["title", "title"])
+            .await
+            .is_err()
+    );
+    assert!(sorted.page_fields(0, 10, &["tenant_id"]).await.is_err());
+    assert!(sorted.page_fields(0, 10, &[]).await.is_err());
+    let summary = sorted.integer_summary("parent_id").await?;
+    assert_eq!(summary.rows, 5);
+    assert_eq!(summary.non_null, 4);
+    assert_eq!(summary.sum.as_deref(), Some("18446744073709551644"));
+    assert_eq!(summary.min, Some(10));
+    assert_eq!(summary.max, Some(i64::MAX));
+    let multi = SearchRequest {
+        filters: vec![
+            SearchFilter::Contains {
+                field: "title".into(),
+                text: "alpha".into(),
+            },
+            SearchFilter::Compare {
+                field: "parent_id".into(),
+                op: Compare::Ge,
+                value: TransitionValue::Integer(20),
+            },
+        ],
+        sort: vec![SearchSort {
+            field: "parent_id".into(),
+            direction: SortDirection::Asc,
+        }],
+    };
+    assert_eq!(
+        projection
+            .search(&ctx, &multi)
+            .await?
+            .ids_page(0, 10)
+            .await?,
+        vec![711, 714, 715]
+    );
+    let unequal = SearchRequest {
+        filters: vec![SearchFilter::Compare {
+            field: "parent_id".into(),
+            op: Compare::Ne,
+            value: TransitionValue::Integer(10),
+        }],
+        sort: vec![],
+    };
+    assert_eq!(
+        projection
+            .search(&ctx, &unequal)
+            .await?
+            .ids_page(0, 10)
+            .await?,
+        vec![711, 714, 715]
+    );
+    let null_only = projection
+        .search(&ctx, &null)
+        .await?
+        .integer_summary("parent_id")
+        .await?;
+    assert_eq!(null_only.rows, 1);
+    assert_eq!(null_only.non_null, 0);
+    assert_eq!(null_only.sum, None);
+    let all = projection.search(&ctx, &SearchRequest::default()).await?;
+    assert_eq!(all.count().await?, 6);
+    assert_eq!(all.integer_summary("parent_id").await?, summary);
+    // Hidden values, including NULL, may change without influencing results.
+    conn.query("UPDATE authority_test_composite_files SET parent_id=NULL,title=NULL WHERE tenant_id=1 AND id=712").statement().await?;
+    assert_eq!(matching.count().await?, 3);
+    assert_eq!(
+        projection
+            .search(&ctx, &null)
+            .await?
+            .ids_page(0, 10)
+            .await?,
+        vec![713]
+    );
+    assert_eq!(sorted.integer_summary("parent_id").await?, summary);
+    assert_eq!(sorted.ids_page(0, 10).await?, vec![713, 714, 715, 711, 710]);
+    for name in ["id", "tenant_id", "title; DROP TABLE users", "unknown"] {
+        assert!(
+            projection
+                .search(
+                    &ctx,
+                    &SearchRequest {
+                        filters: vec![SearchFilter::IsNull {
+                            field: name.into(),
+                            is_null: true
+                        }],
+                        sort: vec![]
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(projection.search(&ctx, &contains("")).await.is_err());
+    assert!(
+        projection
+            .search(&ctx, &contains(&"x".repeat(257)))
+            .await
+            .is_err()
+    );
+    let wrong = SearchRequest {
+        filters: vec![SearchFilter::Compare {
+            field: "parent_id".into(),
+            op: Compare::Eq,
+            value: TransitionValue::Text("10".into()),
+        }],
+        sort: vec![],
+    };
+    assert!(projection.search(&ctx, &wrong).await.is_err());
+    let duplicate = SearchRequest {
+        filters: vec![],
+        sort: vec![
+            SearchSort {
+                field: "title".into(),
+                direction: SortDirection::Asc
+            };
+            2
+        ],
+    };
+    assert!(projection.search(&ctx, &duplicate).await.is_err());
+    let too_many = SearchRequest {
+        filters: vec![
+            SearchFilter::IsNull {
+                field: "title".into(),
+                is_null: true
+            };
+            17
+        ],
+        sort: vec![],
+    };
+    assert!(projection.search(&ctx, &too_many).await.is_err());
+    assert!(sorted.ids_page(100001, 1).await.is_err());
+    assert!(sorted.ids_page(0, 1001).await.is_err());
+    assert!(sorted.ids_page(0, 0).await.is_err());
+    // Revocation fences prior scopes and denies aggregate/search on the
+    // newly loaded scope without suppressing ordinary row-only results.
+    rbac.deny_direct_permission(b, ctx.actor(), Ability::View)
+        .await?;
+    assert_eq!(sorted.count().await?, 0);
+    assert!(sorted.ids_page(0, 10).await?.is_empty());
+    assert!(sorted.page_fields(0, 10, &["title"]).await?.is_empty());
+    assert_eq!(sorted.integer_summary("parent_id").await?.sum, None);
+    let fresh = projection.search(&ctx, &SearchRequest::default()).await?;
+    assert_eq!(fresh.count().await?, 6);
+    let denied = fresh.integer_summary("parent_id").await?;
+    assert_eq!(denied.rows, 0);
+    assert_eq!(denied.non_null, 0);
+    assert_eq!(denied.sum, None);
+    assert_eq!(denied.min, None);
+    assert_eq!(denied.average, None);
+    assert_eq!(projection.search(&ctx, &multi).await?.count().await?, 0);
+    conn.query("DELETE FROM authority_test_composite_files WHERE id BETWEEN 710 AND 716")
+        .statement()
+        .await?;
+    Ok(())
+}
+
 async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
     let conn = db::default_connection()?;
     conn.query(
@@ -5745,6 +6038,91 @@ async fn dynamic_field_equivalence() -> laravel::Result<()> {
         .await?;
     edit.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
         .await?;
+    use authority_laravel::{SearchFilter, SearchRequest, SearchSort, SortDirection};
+    let hidden = SearchRequest {
+        filters: vec![SearchFilter::Contains {
+            field: "note".into(),
+            text: "private".into(),
+        }],
+        sort: vec![],
+    };
+    let scope = read.search(&ctx, &hidden).await?;
+    assert_eq!(scope.count().await?, 0);
+    assert!(scope.ids_page(0, 10).await?.is_empty());
+    let visible = SearchRequest {
+        filters: vec![SearchFilter::IsNull {
+            field: "note".into(),
+            is_null: true,
+        }],
+        sort: vec![],
+    };
+    assert_eq!(
+        read.search(&ctx, &visible).await?.ids_page(0, 10).await?,
+        vec![1]
+    );
+    let sorted = SearchRequest {
+        filters: vec![],
+        sort: vec![SearchSort {
+            field: "note".into(),
+            direction: SortDirection::Asc,
+        }],
+    };
+    let scope = read.search(&ctx, &sorted).await?;
+    assert_eq!(scope.count().await?, 2);
+    assert_eq!(scope.ids_page(0, 10).await?, vec![4, 1]);
+    let page = scope
+        .page_fields(0, 10, &["note", "total", "closed"])
+        .await?;
+    assert_eq!(page.iter().map(|r| r.id).collect::<Vec<_>>(), vec![4, 1]);
+    assert_eq!(
+        page[0].fields["note"],
+        FieldVisibility::Visible(Some(TransitionValue::Text("trigger".into())))
+    );
+    assert_eq!(page[1].fields["note"], FieldVisibility::Visible(None));
+    assert_eq!(page[0].fields["closed"], FieldVisibility::Hidden);
+    assert!(scope.page_fields(0, 10, &["text_slot"]).await.is_err());
+    let summary = scope.integer_summary("total").await?;
+    assert_eq!(summary.rows, 2);
+    assert_eq!(summary.non_null, 2);
+    assert_eq!(summary.sum.as_deref(), Some("500"));
+    assert_eq!(summary.min, Some(100));
+    assert_eq!(summary.max, Some(400));
+    assert_eq!(
+        summary.average.as_deref().unwrap().split('.').next(),
+        Some("250")
+    );
+    let all = read.search(&ctx, &SearchRequest::default()).await?;
+    assert_eq!(all.count().await?, 4);
+    assert_eq!(
+        all.integer_summary("total").await?.sum.as_deref(),
+        Some("1200")
+    );
+    assert!(all.integer_summary("note").await.is_err());
+    assert!(read.search(&foreign, &hidden).await.is_err());
+    let physical = SearchRequest {
+        filters: vec![SearchFilter::IsNull {
+            field: "text_slot".into(),
+            is_null: true,
+        }],
+        sort: vec![],
+    };
+    assert!(read.search(&ctx, &physical).await.is_err());
+    let unreadable = SearchRequest {
+        filters: vec![SearchFilter::Compare {
+            field: "closed".into(),
+            op: authority_core::Compare::Eq,
+            value: TransitionValue::Boolean(true),
+        }],
+        sort: vec![],
+    };
+    assert_eq!(read.search(&ctx, &unreadable).await?.count().await?, 0);
+    // Mutating hidden values cannot affect matches, sorting or aggregates
+    // while visibility and the authorized data are held constant.
+    conn.query("UPDATE authority_test_custom_objects SET text_slot='trigger' WHERE tenant_id=74 AND id IN (2,5)").statement().await?;
+    assert_eq!(read.search(&ctx, &hidden).await?.count().await?, 0);
+    assert_eq!(scope.ids_page(0, 10).await?, vec![4, 1]);
+    assert_eq!(scope.integer_summary("total").await?, summary);
+    conn.query("UPDATE authority_test_custom_objects SET text_slot='private' WHERE tenant_id=74 AND id IN (2,5)").statement().await?;
     let names = ["total", "note", "closed"];
     let rows = read.page_fields(&ctx, None, 10, &names).await?;
     assert_eq!(
@@ -5905,9 +6283,16 @@ async fn dynamic_field_equivalence() -> laravel::Result<()> {
     );
     read.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
         .await?;
+    let stale_search = read.search(&ctx, &SearchRequest::default()).await?;
+    assert!(stale_search.count().await? > 0);
     registry
         .publish_reset_permissions(b, 2, 3, &[registry.prepare::<CustomObject>(source)?])
         .await?;
+    assert_eq!(stale_search.count().await?, 0);
+    assert_eq!(stale_search.integer_summary("total").await?.sum, None);
+    assert!(stale_search.ids_page(0, 10).await?.is_empty());
+    assert!(read.search(&ctx, &SearchRequest::default()).await.is_err());
+
     assert!(
         read.read_fields(&ctx, ResourceId::new(1), &names)
             .await
@@ -5989,7 +6374,8 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
     let manifest=registry.prepare::<StandaloneCustomObject>(
         "object deals discriminator object_kind; field owner_kind text owner_type;
          field owner_number integer owner_bigint; field owner_guid uuid owner_uuid;
-         ability read_deal view; permission read_deal relationships grants; allow read_deal when identity_principal(owner_kind,owner_number,owner_guid);"
+         ability read_deal view; permission read_deal relationships grants; allow read_deal when identity_principal(owner_kind,owner_number,owner_guid);
+         read_field read_deal owner_guid allow when true; read_field read_deal owner_number allow when true;"
     )?;
     registry.publish(b, 1, 2, &[manifest]).await?;
     let policy = registry
@@ -6010,6 +6396,41 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
         policy.query(&uuid).await?.ids_after(None, 100).await?,
         vec![u]
     );
+    use authority_laravel::{
+        FieldVisibility, SearchFilter, SearchRequest, SearchSort, SortDirection,
+    };
+    let by_uuid = SearchRequest {
+        filters: vec![SearchFilter::Compare {
+            field: "owner_guid".into(),
+            op: authority_core::Compare::Eq,
+            value: TransitionValue::Uuid(native),
+        }],
+        sort: vec![SearchSort {
+            field: "owner_guid".into(),
+            direction: SortDirection::Asc,
+        }],
+    };
+    let own = policy.search(&uuid, &by_uuid).await?;
+    assert_eq!(own.ids_page(0, 10).await?, vec![u]);
+    assert_eq!(own.count().await?, 1);
+    let page = own
+        .page_fields(0, 10, &["owner_guid", "owner_number"])
+        .await?;
+    assert_eq!(page[0].id, u);
+    assert_eq!(
+        page[0].fields["owner_guid"],
+        FieldVisibility::Visible(Some(TransitionValue::Uuid(native)))
+    );
+    assert_eq!(
+        page[0].fields["owner_number"],
+        FieldVisibility::Visible(None)
+    );
+    let numeric = own.integer_summary("owner_number").await?;
+    assert_eq!(numeric.rows, 1);
+    assert_eq!(numeric.non_null, 0);
+    assert_eq!(numeric.sum, None);
+    assert_eq!(numeric.average, None);
+    assert_eq!(policy.search(&user, &by_uuid).await?.count().await?, 0);
     policy
         .change_direct_permission(contact.actor(), Some(PermissionEffect::Deny))
         .await?;
@@ -6042,7 +6463,10 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
             .await
             .is_err()
     );
+    let granted = policy.search(&user, &by_uuid).await?;
+    assert_eq!(granted.ids_page(0, 10).await?, vec![u]);
     policy.revoke_grant(grant).await?;
+    assert_eq!(granted.count().await?, 0);
     policy
         .change_relationship(
             ResourceId::new(c),
@@ -7124,6 +7548,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(workflow_transition_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;
         Box::pin(protected_crud_equivalence()).await?;
+        Box::pin(field_search_equivalence()).await?;
         Box::pin(dynamic_duties()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_schema_equivalence()).await?;

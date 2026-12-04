@@ -190,6 +190,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ],
         )
         .map_err(|e| format!("{e:?}"))?;
+        let projection = FieldProjection::new(
+            authority
+                .policy(1, Ability::View, rules.clone(), 64)
+                .map_err(|e| format!("{e:?}"))?,
+            vec![
+                FieldRule::new(
+                    locked,
+                    vec![Rule::allow(Ability::View, TypedExpr::always())],
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            ],
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let request = SearchRequest {
+            filters: vec![SearchFilter::Compare {
+                field: "locked".into(),
+                op: Compare::Eq,
+                value: TransitionValue::Boolean(false),
+            }],
+            sort: vec![SearchSort {
+                field: "locked".into(),
+                direction: SortDirection::Asc,
+            }],
+        };
+        // Compile the actual request-facing call, but do not execute in the
+        // standalone smoke example: host must issue live verified evidence.
+        let _search = async {
+            let scope = projection.search(&ctx, &request).await?;
+            scope.page_fields(0, 50, &["locked"]).await
+        };
         // A separate capability to create inside an authorized team.
         // Host allocates a fresh ID, verifies actor/target membership and
         // defines the team ownership discriminator and domain defaults.

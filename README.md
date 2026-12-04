@@ -266,6 +266,17 @@ rules per logical ability and field. Dynamic protected updates use the
 same mutation, context, revision and audit paths. See
 docs/FIELD-AUTHORIZATION.md.
 
+## Field-aware search and reports
+
+Static FieldProjection and published DynamicPolicy expose search with
+a bounded SearchRequest. Every filter/sort field must be independently
+readable on each included row. Supports native typed comparisons,
+literal substring and NULL predicates, deterministic sorting,
+count, IDs, one-statement redacted pages and integer summaries.
+Hidden values do not contribute to matches, order or aggregates.
+See [FIELD-AWARE-SEARCH.md](docs/FIELD-AWARE-SEARCH.md) for the operator
+contract, visibility semantics and privacy/performance limits.
+
 ## Verification
 
 ~~~sh

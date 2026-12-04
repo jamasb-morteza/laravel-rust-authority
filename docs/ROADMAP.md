@@ -30,9 +30,9 @@ release; never reset a host database automatically.
 | A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host-verified time-limited actor context, lifecycle enrollment/rotation/suspension/retirement implemented; richer subject/context attributes and represented actors pending |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
-| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections | Inference-safe search/aggregates, richer masking and ability projections |
+| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections, bounded field-aware search/sort/count/integer aggregates and sorted redacted pages | Grouped aggregates, global/full-text search, sorted keyset, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention and guarded dynamic fact changes | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -406,3 +406,29 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   policy remain open. No new dependency or migration.
 - Next: inference-safe search/sort/aggregation (AUTH-D06/F03),
   followed by distributed revision consistency/cache/locks.
+
+
+## Field-aware search, sorting and aggregates (2026-12-04)
+
+- AUTH-D06/F03: closed bounded SearchRequest, typed comparisons,
+  literal text contains and NULL predicates; independent read guards
+  on every filter/sort field, including sort-only count population.
+  Native deterministic ordering plus ID tie-break and bounded offset.
+- FieldSearch exposes count, IDs, independently redacted sorted
+  page_fields and integer_summary (rows, non-null, sum/min/max/avg).
+  One aggregate or projection statement on the writer, same row/field
+  compiler, version/revision, context, lifecycle and tenant fences.
+  SUM/AVG numeric text avoids lossy floats or i64 sum overflow.
+- Static FieldProjection and published DynamicPolicy logical names use
+  the same executor. Unknown fields/types/bounds fail closed; no raw
+  caller SQL or hidden-to-NULL filtering. No new dependency or migration.
+- Real PostgreSQL regression: hidden value perturbation, explicit
+  field/row Deny, field permission revocation, stale policy/revision
+  scope, NULL vs Hidden, literal wildcards, tenant-local IDs and
+  dynamic object isolation, deterministic sorted redacted projection.
+- See FIELD-AWARE-SEARCH.md and ADR 0024. Initial result-based
+  inference protection; policy/visibility inference, grouped reports,
+  global/full-text search, sorted keyset, cost/stress/independent
+  security review remain open.
+- Next: distributed revision consistency/cache/locks and event
+  checkpointing (AUTH-G03/G05/G06/G07/G08).

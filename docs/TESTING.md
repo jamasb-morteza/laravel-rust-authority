@@ -225,3 +225,16 @@ verifier, action, self/held role, cross-object target/grant and stale
 release; successful independent grants/revokes remain object-scoped.
 Changed-manifest mapping and full effective-access impact simulation
 are not implemented.
+
+
+## Field-aware search and reports
+
+Real PostgreSQL static/dynamic searches: hidden and readable NULL
+distinction; changes to hidden text/integer values with unchanged
+visibility do not affect match/count/order/aggregate; row/field Deny,
+field catalog revoke and stale dynamic release, physical column and
+unknown/type-invalid field rejection, literal LIKE metacharacters,
+multi-filter and stable tie-break, bounded offsets, redacted sorted
+projection, exact sum beyond i64, tenant and object isolation, standalone UUID
+search/sort/projection, grant revocation and all-NULL summary.
+No grouped/full-text, timing or performance claim.
