@@ -89,3 +89,11 @@
 - Field-aware static/dynamic search, typed filters, deterministic sort,
   count, sorted redacted projection and integer summary using independent
   read guards and native writer revision fences.
+
+
+- Optional native Laravel Redis-backed digest-verified immutable
+  manifest cache, bounded cache fill locks and local plan single-flight.
+- Durable per-consumer revision outbox checkpoints with owner-token
+  leases, fenced acknowledgement and crash recovery.
+- Ordinary authorization reads bypass stale ambient transaction
+  snapshots; cross-process revocation regression.

@@ -6,12 +6,12 @@ pub use authority_laravel::{
     AbilityMarker, AuditChange, AuditEvent, AuditStore, Authority, AuthorityServiceProvider,
     AuthorizationRevisionChanged, Authorized, AuthorizedMutationPolicy, AuthorizedPolicy,
     AuthorizedQuery, AuthorizedUpdate, CreatePolicy, DelegationDepth, DelegationRequest,
-    DeletePolicy, DutyAction, DutyStore, FactAdminAction, FactAdministration, FactChange,
+    DeletePolicy, Delivery, DutyAction, DutyStore, FactAdminAction, FactAdministration, FactChange,
     FactChangeResult, FieldProjection, FieldReadPolicy, FieldRule, FieldSearch, FieldVisibility,
     GrantId, GrantStore, GrantTerms, IdentityLifecycle, IntegerSummary, MAX_RELATIONSHIP_DEPTH,
     MAX_ROLE_HIERARCHY_DEPTH, MutationPatch, MutationPolicy, ProjectedRow, RbacStore,
-    ReadableAttribute, RelationshipStore, RelationshipSubject, RevisionStore, Role,
-    RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter,
+    ReadableAttribute, RelationshipStore, RelationshipSubject, RevisionConsumer, RevisionStore,
+    Role, RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange, RoleId, SearchFilter,
     SearchRequest, SearchSort, SortDirection, TargetAssignmentPolicy, VersionedPolicy,
 };
 pub use authority_relational::ReadScope;
@@ -21,3 +21,6 @@ pub use authority_laravel::{
     DynamicFactAdministration, DynamicFactChange, DynamicFieldMutation, DynamicPolicy,
     DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };
+
+#[cfg(feature = "distributed-cache")]
+pub use authority_laravel::ManifestCacheConfig;

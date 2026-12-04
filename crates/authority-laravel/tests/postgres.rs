@@ -4618,6 +4618,145 @@ async fn audit_listener(
     Ok(())
 }
 
+// Same integration test binary, separate OS process and native application
+// context. No inherited PostgreSQL connection or in-memory plan cache.
+async fn isolated_worker(mode: &'static str, expected: i32) -> laravel::Result<()> {
+    let executable = std::env::current_exe()
+        .map_err(|_| laravel::abort_with(503, "Worker executable unavailable"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(executable)
+            .args([
+                "--ignored",
+                "--exact",
+                "authority_distributed_worker",
+                "--nocapture",
+            ])
+            .env("AUTHORITY_TEST_WORKER_MODE", mode)
+            .output()
+    })
+    .await
+    .map_err(|_| laravel::abort_with(503, "Worker join failed"))?
+    .map_err(|_| laravel::abort_with(503, "Worker start failed"))?;
+    assert_eq!(
+        result.status.code(),
+        Some(expected),
+        "worker {mode} failed: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "spawned only by the disposable PostgreSQL integration parent"]
+async fn authority_distributed_worker() -> laravel::Result<()> {
+    let mode = std::env::var("AUTHORITY_TEST_WORKER_MODE").expect("isolated worker mode required");
+    let url =
+        std::env::var("AUTHORITY_TEST_DATABASE_URL").expect("disposable PostgreSQL URL required");
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |config, _| {
+            config.database.default = "authority_test".into();
+            config
+                .database
+                .connections
+                .insert("authority_test".into(), ConnectionConfig::new(&url));
+        })
+        .create();
+    app.boot().await?;
+    app.scope(async || {
+        match mode.as_str() {
+            "revoke" => {
+                let b = boundary(79_i64);
+                let catalog = PermissionCatalog::<File>::new(vec![Permission::new(
+                    Ability::View,
+                    "files.distributed",
+                )])
+                .unwrap();
+                bigint_authority()
+                    .rbac(catalog)
+                    .deny_direct_permission(b, principal(b, 7_i64), Ability::View)
+                    .await?;
+            }
+            "crash" => {
+                let b = BoundaryConfig::new("audit_test", "primary", BoundaryMode::Standalone)
+                    .unwrap()
+                    .resolve(None)
+                    .unwrap();
+                let worker = authority_laravel::RevisionConsumer::new(
+                    authority_for(b),
+                    b,
+                    "crash_worker",
+                    1,
+                )?;
+                worker
+                    .deliver_next(async |event| {
+                        assert_eq!(event.revision, 0);
+                        std::process::exit(42);
+                    })
+                    .await?;
+                panic!("worker did not claim");
+            }
+            _ => panic!("invalid worker mode"),
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn cross_process_revocation() -> laravel::Result<()> {
+    let b = boundary(79_i64);
+    let authority = bigint_authority();
+    initialize(b, 1).await?;
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let conn = db::default_connection()?;
+    conn.query("INSERT INTO authority_test_files VALUES(9001,79,7,false)")
+        .statement()
+        .await?;
+    let catalog =
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "files.distributed")])
+            .unwrap();
+    let rbac = authority.rbac(catalog.clone());
+    rbac.provision(b).await?;
+    rbac.grant_direct_permission(b, ctx.actor(), Ability::View)
+        .await?;
+    let policy = authority.policy_with_permissions(1, Ability::View, vec![], catalog, 8)?;
+    let scope = policy.query(&ctx).await?;
+    assert_eq!(scope.count().await?, 1);
+    // An ambient repeatable-read snapshot cannot be allowed to mask a
+    // revocation committed by another OS process.
+    conn.transaction(async |tx| {
+        tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .statement()
+            .await?;
+        let key = b.key();
+        let old = db::query!(
+            tx,
+            "SELECT revision FROM authority_boundaries WHERE boundary_key={key}"
+        )
+        .scalar::<i64>()
+        .await?;
+        isolated_worker("revoke", 0).await?;
+        let same = db::query!(
+            tx,
+            "SELECT revision FROM authority_boundaries WHERE boundary_key={key}"
+        )
+        .scalar::<i64>()
+        .await?;
+        assert_eq!(same, old, "fixture must retain the old DB snapshot");
+        assert_eq!(
+            scope.count().await?,
+            0,
+            "revocation must not use ambient snapshot"
+        );
+        assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+        Ok(())
+    })
+    .await?;
+    assert_eq!(scope.count().await?, 0);
+    Ok(())
+}
+
 async fn durable_audit_and_events() -> laravel::Result<()> {
     use authority_laravel::{
         AuthorizationRevisionChanged, RoleAdminDecision, RoleAdminMode, RoleChange,
@@ -4735,6 +4874,117 @@ async fn durable_audit_and_events() -> laravel::Result<()> {
         delivered
     );
     assert_eq!(audit.dispatch_after(b, cursor, 10).await?, delivered);
+    // Durable checkpoint: committed outbox, lease ownership, retry and
+    // restart. Multiple workers never acknowledge each other's claims.
+    use authority_laravel::{Delivery, RevisionConsumer};
+    let consumer = RevisionConsumer::new(authority.clone(), b, "cache_invalidation", 2)?;
+    consumer.register().await?;
+    consumer.register().await?;
+    assert_eq!(consumer.checkpoint().await?, -1);
+    assert!(
+        consumer
+            .deliver_next(async |event| {
+                assert_eq!(event.revision, 0);
+                Err(laravel::abort_with(503, "delivery failure"))
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(consumer.checkpoint().await?, -1);
+    assert_eq!(
+        consumer
+            .deliver_next(async |event| {
+                assert_eq!(event.revision, 0);
+                Ok(())
+            })
+            .await?,
+        Delivery::Delivered(0)
+    );
+    let restarted = RevisionConsumer::new(authority.clone(), b, "cache_invalidation", 2)?;
+    assert_eq!(restarted.checkpoint().await?, 0);
+    let (ready, entered) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (first, second) = tokio::join!(
+        consumer.deliver_next(async |event| {
+            assert_eq!(event.revision, 1);
+            ready.send(()).unwrap();
+            wait.await.unwrap();
+            Ok(())
+        }),
+        async {
+            entered.await.unwrap();
+            let result = restarted
+                .deliver_next(async |_| panic!("live lease stolen"))
+                .await;
+            release.send(()).unwrap();
+            result
+        }
+    );
+    assert_eq!(first?, Delivery::Delivered(1));
+    assert_eq!(second?, Delivery::Busy);
+    assert_eq!(restarted.checkpoint().await?, 1);
+    let short = RevisionConsumer::new(authority.clone(), b, "cache_invalidation", 1)?;
+    let (ready, entered) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (late, recovered) = tokio::join!(
+        short.deliver_next(async |event| {
+            assert_eq!(event.revision, 2);
+            ready.send(()).unwrap();
+            wait.await.unwrap();
+            Ok(())
+        }),
+        async {
+            entered.await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(1150)).await;
+            let result = restarted
+                .deliver_next(async |event| {
+                    assert_eq!(event.revision, 2);
+                    Ok(())
+                })
+                .await;
+            release.send(()).unwrap();
+            result
+        }
+    );
+    assert!(late.is_err());
+    assert_eq!(recovered?, Delivery::Delivered(2));
+    assert_eq!(consumer.checkpoint().await?, 2);
+    for revision in 3..=delivered {
+        assert_eq!(
+            consumer
+                .deliver_next(async |event| {
+                    assert_eq!(event.revision, revision);
+                    Ok(())
+                })
+                .await?,
+            Delivery::Delivered(revision)
+        );
+    }
+    assert_eq!(
+        consumer
+            .deliver_next(async |_| panic!("outbox empty"))
+            .await?,
+        Delivery::Idle
+    );
+    let crash = RevisionConsumer::new(authority.clone(), b, "crash_worker", 1)?;
+    crash.register().await?;
+    isolated_worker("crash", 42).await?;
+    assert_eq!(crash.checkpoint().await?, -1);
+    tokio::time::sleep(std::time::Duration::from_millis(1150)).await;
+    assert_eq!(
+        crash
+            .deliver_next(async |event| {
+                assert_eq!(event.revision, 0);
+                Ok(())
+            })
+            .await?,
+        Delivery::Delivered(0)
+    );
+    let independent = RevisionConsumer::new(authority.clone(), b, "other_consumer", 2)?;
+    independent.register().await?;
+    assert_eq!(independent.checkpoint().await?, -1);
+    assert!(RevisionConsumer::new(authority.clone(), b, "invalid key", 2).is_err());
+    assert!(RevisionConsumer::new(authority.clone(), b, "valid", 0).is_err());
     // Revoke and remove entity; old events keep their historical identities.
     rbac.revoke_role(b, recipient, role).await?;
     authority
@@ -6492,6 +6742,138 @@ async fn dynamic_standalone_equivalence() -> laravel::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "distributed-cache")]
+async fn distributed_manifest_equivalence() -> laravel::Result<()> {
+    use authority_laravel::ManifestCacheConfig;
+    use sha2::{Digest, Sha256};
+    let authority = bigint_authority();
+    let b = boundary(76_i64);
+    initialize(b, 1).await?;
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let conn = db::default_connection()?;
+    conn.query(
+        "INSERT INTO authority_test_custom_objects VALUES
+        (1001,76,'invoices',100,'visible',false),(1002,76,'invoices',200,'hidden',false)",
+    )
+    .statement()
+    .await?;
+    let source = "object invoices discriminator object_kind; field total integer number_slot;
+        ability read view; allow read when total == 100;";
+    let registry = authority
+        .dynamic_schemas()
+        .with_manifest_cache(ManifestCacheConfig::new(
+            "authority_manifests",
+            "integration",
+            60,
+            100,
+        )?);
+    registry
+        .publish(b, 1, 2, &[registry.prepare::<CustomObject>(source)?])
+        .await?;
+    let key = format!(
+        "authority:manifest:v1:integration:{}:{}:invoices:2:{}",
+        b.key(),
+        CustomObject::AUTHORITY_KEY,
+        Sha256::digest(source.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let cache = laravel::cache::store("authority_manifests")?;
+    assert_eq!(cache.get::<String>(&key).await?, None);
+    let load = async || {
+        registry
+            .load::<CustomObject>(b, "invoices", "read", 8)
+            .await
+    };
+    assert_eq!(
+        load()
+            .await?
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1001]
+    );
+    assert_eq!(cache.get::<String>(&key).await?.as_deref(), Some(source));
+    // Another registry/worker sees the same shared immutable entry.
+    let other = authority
+        .dynamic_schemas()
+        .with_manifest_cache(ManifestCacheConfig::new(
+            "authority_manifests",
+            "integration",
+            60,
+            100,
+        )?);
+    assert_eq!(
+        other
+            .load::<CustomObject>(b, "invoices", "read", 8)
+            .await?
+            .query(&ctx)
+            .await?
+            .count()
+            .await?,
+        1
+    );
+    // A valid but maliciously broadened source cannot substitute for PG.
+    let altered = source.replace("total == 100", "true");
+    cache
+        .put(&key, &altered, std::time::Duration::from_secs(60))
+        .await?;
+    assert_eq!(
+        load()
+            .await?
+            .query(&ctx)
+            .await?
+            .ids_after(None, 100)
+            .await?,
+        vec![1001]
+    );
+    assert_eq!(cache.get::<String>(&key).await?.as_deref(), Some(source));
+    // An incompatible serialized value is also a cache miss, not a bypass.
+    cache
+        .put(&key, 42, std::time::Duration::from_secs(60))
+        .await?;
+    assert_eq!(load().await?.query(&ctx).await?.count().await?, 1);
+    cache.forget(&key).await?;
+    let lock = cache.lock(&format!("{key}:fill"), std::time::Duration::from_secs(5));
+    assert!(lock.acquire().await?);
+    // The distributed fill lock is an optimization, never a dependency
+    // of access checks. Contention falls back to the authoritative source.
+    assert_eq!(load().await?.query(&ctx).await?.count().await?, 1);
+    assert!(lock.release().await?);
+    let unavailable = authority
+        .dynamic_schemas()
+        .with_manifest_cache(ManifestCacheConfig::new(
+            "authority_unavailable",
+            "integration",
+            60,
+            50,
+        )?);
+    assert_eq!(
+        unavailable
+            .load::<CustomObject>(b, "invoices", "read", 8)
+            .await?
+            .query(&ctx)
+            .await?
+            .count()
+            .await?,
+        1
+    );
+    let old = load().await?;
+    let scope = old.query(&ctx).await?;
+    let next = source.replace("total == 100", "false");
+    registry
+        .publish(b, 2, 3, &[registry.prepare::<CustomObject>(&next)?])
+        .await?;
+    assert_eq!(scope.count().await?, 0);
+    assert!(old.query(&ctx).await.is_err());
+    assert_eq!(load().await?.query(&ctx).await?.count().await?, 0);
+    assert!(ManifestCacheConfig::new("authority_manifests", "invalid namespace", 60, 100).is_err());
+    assert!(ManifestCacheConfig::new("authority_manifests", "valid", 0, 100).is_err());
+    Ok(())
+}
+
 // Organizational scope is a mandatory predicate, not an implicit Allow.
 async fn organizational_scope_equivalence() -> laravel::Result<()> {
     let authority = bigint_authority();
@@ -7461,6 +7843,42 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
                 .database
                 .connections
                 .insert("authority_test".into(), ConnectionConfig::new(&url));
+            #[cfg(feature = "distributed-cache")]
+            if let Ok(redis) = std::env::var("AUTHORITY_TEST_REDIS_URL") {
+                use laravel::config::{
+                    cache::{RedisStore, StoreConfig},
+                    redis::ConnectionConfig as RedisConnection,
+                };
+                config.redis.add_connection(
+                    "authority_test_cache",
+                    RedisConnection::new(&redis).database(0),
+                );
+                config.redis.add_connection(
+                    "authority_test_locks",
+                    RedisConnection::new(&redis).database(1),
+                );
+                config.redis.add_connection(
+                    "authority_test_unavailable",
+                    RedisConnection::new("redis://127.0.0.1:1"),
+                );
+                config.cache.prefix = "authority_fixture:".into();
+                config.cache.add_store(
+                    "authority_manifests",
+                    StoreConfig::Redis(
+                        RedisStore::new()
+                            .connection("authority_test_cache")
+                            .lock_connection("authority_test_locks"),
+                    ),
+                );
+                config.cache.add_store(
+                    "authority_unavailable",
+                    StoreConfig::Redis(
+                        RedisStore::new()
+                            .connection("authority_test_unavailable")
+                            .lock_connection("authority_test_unavailable"),
+                    ),
+                );
+            }
         })
         .create();
     app.boot().await?;
@@ -7558,6 +7976,10 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(dynamic_field_equivalence()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_standalone_equivalence()).await?;
+        #[cfg(feature="distributed-cache")]
+        if std::env::var_os("AUTHORITY_TEST_REDIS_URL").is_some(){
+            Box::pin(distributed_manifest_equivalence()).await?;
+        }
         Box::pin(uuid_equivalence()).await?;
         Box::pin(standalone_identity_equivalence()).await?;
         // An unprovisioned mapped ability must not silently bypass its Deny
@@ -7585,6 +8007,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(standalone_scopes_and_targets()).await?;
         Box::pin(identity_lifecycle_equivalence()).await?;
         Box::pin(durable_audit_and_events()).await?;
+        Box::pin(cross_process_revocation()).await?;
         Ok(())
     }).await
 }

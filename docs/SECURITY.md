@@ -26,8 +26,10 @@ Trusted admin stores serialize mutations by boundary revision and transact
 facts, graph closure and revision together. remove_entity allows atomic
 host deletion and fact cleanup, but the host must prevent concurrent invalid
 issuance/recreation and verify entity lifecycle. Grant windows use trusted
-database wall clock. READ COMMITTED stale-scope fence is statement-level,
-not a mutation proof; transaction isolation and pool routing matter.
+database wall clock. Ordinary authorization reads use the named writer
+outside ambient transactions, including repeatable-read snapshots. The
+revision fence is statement-level, not a mutation proof; writer routing
+and pool capacity matter.
 No external side effects inside transaction callbacks.
 
 Outstanding: host lifecycle and represented actor proof, custom scopes,
@@ -208,3 +210,13 @@ apply to count; aggregate guard applies to its own population. Redacted
 pages share the same writer statement. Hidden-value result perturbation
 is tested with unchanged visibility; no statistical privacy, timing or
 arbitrary host-SQL guarantee. See FIELD-AWARE-SEARCH.md.
+
+
+Distributed cache is optional and non-authoritative. The writer must
+supply current version and manifest digest, and cached bytes must match
+before local validation. Cache/lock outage falls back to the writer,
+never to stale Allows. Ordinary reads bypass ambient transaction
+snapshots; protected mutations remain transaction-bound. Durable
+outbox lease/checkpoint is at-least-once and not a security dependency.
+No exactly-once, stale-primary failover or timing/load guarantee.
+See DISTRIBUTED-CONSISTENCY.md.

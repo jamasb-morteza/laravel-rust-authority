@@ -104,10 +104,85 @@ enum PublicationMode {
 /// Host must authorize schema changes before using it.
 pub struct DynamicSchemaRegistry {
     authority: Authority,
+    #[cfg(feature = "distributed-cache")]
+    manifest_cache: Option<crate::ManifestCacheConfig>,
 }
 impl DynamicSchemaRegistry {
     pub(crate) fn new(authority: Authority) -> Self {
-        Self { authority }
+        Self {
+            authority,
+            #[cfg(feature = "distributed-cache")]
+            manifest_cache: None,
+        }
+    }
+
+    /// Optional shared native cache. Only immutable source is cached;
+    /// the current version/digest always comes from the writer.
+    #[cfg(feature = "distributed-cache")]
+    pub fn with_manifest_cache(mut self, cache: crate::ManifestCacheConfig) -> Self {
+        self.manifest_cache = Some(cache);
+        self
+    }
+
+    async fn load_manifest<R: DynamicResource>(
+        &self,
+        connection: &db::AnyConnection,
+        boundary: AuthorizationBoundary,
+        object: &str,
+    ) -> laravel::Result<StoredManifest> {
+        let boundary_key = boundary.key();
+        let resource_type = R::AUTHORITY_KEY;
+        #[cfg(feature = "distributed-cache")]
+        if let Some(cache) = &self.manifest_cache {
+            #[derive(db::FromRow)]
+            struct Header {
+                policy_version: i64,
+                storage_contract: String,
+                digest: String,
+            }
+            // The immutable authoritative manifest digest is read from the
+            // writer, never from Redis. No stale cache-only access path.
+            let header=db::query!(connection,"SELECT m.policy_version,m.storage_contract,
+                encode(sha256(convert_to(m.source,'UTF8')),'hex') AS digest
+                FROM authority_dynamic_schemas m JOIN authority_boundaries b
+                ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
+                WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type} AND m.object_key={object}")
+                .use_write_connection().select_one_as::<Header>().await?
+                .ok_or_else(||abort_with(404,"Published dynamic schema unavailable"))?;
+            if header.storage_contract != storage_contract::<R>() {
+                return Err(abort_with(503, "Dynamic backing contract changed"));
+            }
+            let version = header.policy_version;
+            let key = cache.key(
+                &boundary_key,
+                resource_type,
+                object,
+                version,
+                &header.digest,
+            );
+            let source=cache.read_through(&key,&header.digest,async || {
+                let source=db::query!(connection,"SELECT m.source FROM authority_dynamic_schemas m
+                    JOIN authority_boundaries b ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
+                    WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type}
+                    AND m.object_key={object} AND m.policy_version={version}")
+                    .use_write_connection().scalar::<String>().await?
+                    .ok_or_else(||abort_with(503,"Published dynamic schema changed"))?;
+                if !crate::manifest_cache::matches_digest(&source,&header.digest) {
+                    return Err(abort_with(503,"Published manifest digest changed"));
+                }
+                Ok(source)
+            }).await?;
+            return Ok(StoredManifest {
+                policy_version: version,
+                source,
+                storage_contract: header.storage_contract,
+            });
+        }
+        db::query!(connection,"SELECT m.policy_version,m.source,m.storage_contract FROM authority_dynamic_schemas m
+            JOIN authority_boundaries b ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
+            WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type} AND m.object_key={object}")
+            .use_write_connection().select_one_as::<StoredManifest>().await?
+            .ok_or_else(||abort_with(404,"Published dynamic schema unavailable"))
     }
 
     /// Parse and validate every rule against the declared backing resource.
@@ -374,11 +449,9 @@ impl DynamicSchemaRegistry {
         let connection = self.authority.connection(boundary)?.outside_transaction();
         let boundary_key = boundary.key();
         let resource_type = R::AUTHORITY_KEY;
-        let row=db::query!(connection,"SELECT m.policy_version,m.source,m.storage_contract FROM authority_dynamic_schemas m
-            JOIN authority_boundaries b ON b.boundary_key=m.boundary_key AND b.policy_version=m.policy_version
-            WHERE m.boundary_key={boundary_key} AND m.resource_type={resource_type} AND m.object_key={object}")
-            .use_write_connection().select_one_as::<StoredManifest>().await?
-            .ok_or_else(||abort_with(404,"Published dynamic schema unavailable"))?;
+        let row = self
+            .load_manifest::<R>(&connection, boundary, object)
+            .await?;
         if row.storage_contract != storage_contract::<R>() {
             return Err(abort_with(503, "Dynamic backing contract changed"));
         }

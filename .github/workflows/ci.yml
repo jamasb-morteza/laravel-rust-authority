@@ -15,6 +15,6 @@ jobs:
       - run: cargo test -p laravel-authority --no-default-features --locked
       - run: scripts/test-consumer.sh
       - run: cargo doc --workspace --all-features --no-deps --locked
-      - run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: sudo apt-get update && sudo apt-get install -y postgresql redis-server
       - run: echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
-      - run: scripts/test-postgres.sh
+      - run: scripts/test-distributed.sh

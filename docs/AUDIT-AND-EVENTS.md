@@ -87,7 +87,8 @@ The host supplies the checkpoint, retries, cadence and worker lifetime.
 Call dispatch_after outside ALL database transactions (native dispatch
 may defer inside an ambient transaction; no public framework transaction
 context check used here). There is no automatic delivery, exactly-once
-guarantee, package-owned checkpoint or native queue/scheduler worker yet.
+guarantee or native queue/scheduler worker. For a package-owned durable
+checkpoint use RevisionConsumer (see DISTRIBUTED-CONSISTENCY.md).
 Critical revocation still uses live writer revision and statement-time
 grant validity, never asynchronous delivery.
 
@@ -97,7 +98,7 @@ Denied/failed attempts are deliberately not committed administrative
 changes and need a separate redacted denial audit policy. Read-decision
 audit, request-context correlation for long-lived cached policies,
 retention/erasure and privacy controls, privileged inspector, domain-
-specific event types, native durable consumer/checkpoint/retry workflow,
+specific event types, automatic retry/dead-letter workflow,
 queue/scheduler integration and external immutable export are pending.
 Audit write amplification, large cascade and multi-process delivery
 benchmarks and independent security review remain required.
@@ -131,3 +132,13 @@ in the same transaction. Guarded dynamic fact commands attribute the
 actual verified actor and administrative anchor, and actual target for
 record-specific issuance/relationship changes. No grant reissuance or
 new event feed.
+
+
+RevisionConsumer reuses committed envelopes as the durable outbox.
+Each independently named consumer has a PostgreSQL checkpoint and
+finite owner-token lease, claims the exact next revision, invokes
+an idempotent handler outside the claim transaction and acknowledges
+only with its own live token and previous cursor. No event deletion,
+security revision increment or new audit envelope on delivery.
+Host owns scheduling and retries; a crashed or cancelled worker is
+recoverable on lease expiry. See DISTRIBUTED-CONSISTENCY.md.

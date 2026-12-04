@@ -8,11 +8,14 @@ license.workspace = true
 
 [features]
 dynamic-policy = ["authority-core/dynamic-policy"]
+distributed-cache = ["dynamic-policy", "dep:sha2", "dep:tokio", "laravel/redis"]
 
 [dependencies]
 authority-core.workspace = true
 authority-relational.workspace = true
 laravel.workspace = true
+sha2 = { version = "0.11", optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

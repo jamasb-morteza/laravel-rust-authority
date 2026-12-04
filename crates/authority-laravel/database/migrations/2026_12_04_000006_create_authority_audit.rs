@@ -25,6 +25,17 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         CHECK ((resource_type IS NULL) = (resource_key IS NULL)),
         CHECK ((target_type IS NULL) = (target_key IS NULL))
     )"#).statement().await?;
+    // Durable per-consumer checkpoints; never authorization facts. A finite
+    // owner-token lease permits recovery after process loss.
+    tx.query(r#"CREATE TABLE authority_revision_consumers (
+        boundary_key TEXT COLLATE "C" NOT NULL REFERENCES authority_boundaries(boundary_key),
+        consumer_key TEXT COLLATE "C" NOT NULL CHECK(consumer_key ~ '^[a-z][a-z0-9_]{0,62}$'),
+        cursor_revision BIGINT NOT NULL DEFAULT -1 CHECK(cursor_revision>=-1),
+        lease_token UUID,
+        lease_until TIMESTAMPTZ,
+        PRIMARY KEY(boundary_key,consumer_key),
+        CHECK((lease_token IS NULL)=(lease_until IS NULL))
+    )"#).statement().await?;
     tx.query(r#"CREATE TABLE authority_audit_changes (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         boundary_key TEXT COLLATE "C" NOT NULL,

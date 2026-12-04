@@ -10,6 +10,7 @@ license.workspace = true
 default = ["laravel"]
 laravel = ["dep:authority-laravel"]
 dynamic-policy = ["authority-core/dynamic-policy", "authority-laravel?/dynamic-policy"]
+distributed-cache = ["laravel", "dynamic-policy", "authority-laravel/distributed-cache"]
 
 [dependencies]
 authority-core.workspace = true

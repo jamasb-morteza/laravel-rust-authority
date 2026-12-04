@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 mod administration;
 mod audit;
 mod authorized;
+mod consumer;
 mod crud;
 mod duties;
 #[cfg(feature = "dynamic-policy")]
@@ -21,13 +22,17 @@ mod fact_administration;
 mod fields;
 mod grants;
 mod lifecycle;
+#[cfg(feature = "distributed-cache")]
+mod manifest_cache;
 mod mutation;
 mod rbac;
 mod relationships;
 mod revision;
+mod search;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
+pub use consumer::{Delivery, RevisionConsumer};
 pub use crud::{CreatePolicy, DeletePolicy};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
@@ -36,12 +41,13 @@ pub use dynamic::{
     DynamicSchemaRegistry, PreparedDynamicManifest, RetainedPermission, RetentionPreview,
 };
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
-mod search;
 pub use fields::{
     FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, ProjectedRow, ReadableAttribute,
 };
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
 pub use lifecycle::IdentityLifecycle;
+#[cfg(feature = "distributed-cache")]
+pub use manifest_cache::ManifestCacheConfig;
 pub use mutation::{
     AuthorizedMutationPolicy, AuthorizedUpdate, MutationPatch, MutationPolicy,
     TargetAssignmentPolicy,
@@ -251,7 +257,12 @@ impl Authority {
         }
         self.validate_context(&plan.context())?;
         self.validate_resource::<R>()?;
-        Ok(query_on(&self.connection(plan.context().boundary())?, plan))
+        Ok(query_on(
+            &self
+                .connection(plan.context().boundary())?
+                .outside_transaction(),
+            plan,
+        ))
     }
 }
 fn value_expr(v: Value) -> db::Expr {

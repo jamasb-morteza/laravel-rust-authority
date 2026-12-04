@@ -277,6 +277,17 @@ Hidden values do not contribute to matches, order or aggregates.
 See [FIELD-AWARE-SEARCH.md](docs/FIELD-AWARE-SEARCH.md) for the operator
 contract, visibility semantics and privacy/performance limits.
 
+## Distributed consistency and durable event consumers
+
+Ordinary authorization reads use the current named PostgreSQL writer
+outside ambient transaction snapshots. Optional distributed-cache
+enables native Laravel Redis caching of digest-verified immutable
+dynamic manifest source with owner-token fill locks and bounded
+fallback. No cached final decisions or Redis-authoritative revisions.
+RevisionConsumer provides durable, leased, at-least-once delivery of
+committed revision envelopes. See
+[DISTRIBUTED-CONSISTENCY.md](docs/DISTRIBUTED-CONSISTENCY.md).
+
 ## Verification
 
 ~~~sh

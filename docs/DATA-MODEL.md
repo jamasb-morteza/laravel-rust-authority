@@ -67,6 +67,11 @@ policy version, database timestamp, optional typed actor/approver/resource,
 correlation UUID and internal transaction identity. Bounded affected_resources
 JSONB array (up to 64 typed resource IDs) for bulk update/delete.
 No FK to live facts.
+authority_revision_consumers: primary key (boundary_key,consumer_key),
+FK to boundary, cursor_revision >= -1, paired nullable lease UUID and
+lease_until. Durable delivery metadata, not authorization facts; never
+captured as a fact change or increments the security revision. Included
+in the canonical audit migration, no parallel outbox copy.
 authority_audit_changes: identity ID, composite event FK, fact table,
 operation and allowlisted before/after JSONB. Trigger capture is restricted
 to authoritative security facts and requires the current transaction's

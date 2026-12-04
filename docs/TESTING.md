@@ -238,3 +238,23 @@ multi-filter and stable tie-break, bounded offsets, redacted sorted
 projection, exact sum beyond i64, tenant and object isolation, standalone UUID
 search/sort/projection, grant revocation and all-NULL summary.
 No grouped/full-text, timing or performance claim.
+
+
+## Distributed consistency and durable delivery
+
+Disposable PostgreSQL integration exercises idempotent registration,
+consumer retry/ack, concurrent claims, lease takeover, late-owner
+rejection, independent groups, actual worker process exit before ack
+and crash replay. Another OS worker commits direct Deny during the
+parent's REPEATABLE READ snapshot; the old authorization scope must
+return zero and fresh scope must deny. Red/green regression confirms
+the need to bypass ambient snapshots.
+
+scripts/test-distributed.sh starts isolated authenticated Redis and
+PostgreSQL; exercises optional native manifest cache miss/hit,
+digest-mismatched valid source, malformed cache value, contended
+atomic lock, unreachable Redis, release version fence. All other
+integration scenarios run with the distributed feature enabled.
+No existing database or Redis is reset. Cross-machine failover,
+writer-outage chaos, dedicated load/stampede benchmarks and independent
+review remain open.

@@ -506,6 +506,7 @@ fn schema<R: Resource>() -> Result<Schema, Error> {
             | "authority_relationship_tuples"
             | "authority_relationship_closure"
             | "authority_resource_grants"
+            | "authority_revision_consumers"
             | "authority_audit_events"
             | "authority_audit_changes"
             | "authority_duty_conflicts"

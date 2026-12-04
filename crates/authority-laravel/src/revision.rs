@@ -418,7 +418,13 @@ impl<R: Resource> VersionedPolicy<R> {
         context: &AuthorizationContext,
     ) -> laravel::Result<AuthorizedQuery<R>> {
         self.authority.validate_context(context)?;
-        let connection = self.authority.connection(context.boundary())?;
+        // Ordinary authorization reads must never inherit an ambient
+        // repeatable-read snapshot from the host. Protected writes use
+        // their own explicit transaction executor instead.
+        let connection = self
+            .authority
+            .connection(context.boundary())?
+            .outside_transaction();
         let state = connection
             .table(TABLE)
             .filter(col("boundary_key").eq(context.boundary().key()))
@@ -432,29 +438,22 @@ impl<R: Resource> VersionedPolicy<R> {
             context: *context,
             revision: state.revision,
         };
-        let cached = self.cache.lock().ok().and_then(|cache| {
-            cache
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, p)| Arc::clone(p))
-        });
-        let plan = match cached {
-            Some(plan) => plan,
-            None => {
-                let bound = self.bind(context)?;
-                let plan = Arc::new(bound);
-                // A poisoned or unavailable local cache is a performance loss,
-                // never a reason to use an unchecked or stale plan.
-                if let Ok(mut cache) = self.cache.lock()
-                    && !cache.iter().any(|(k, _)| *k == key)
-                {
-                    if cache.len() >= self.capacity {
-                        cache.pop_front();
-                    }
-                    cache.push_back((key, Arc::clone(&plan)));
+        let plan = if let Ok(mut cache) = self.cache.lock() {
+            if let Some((_, plan)) = cache.iter().find(|(k, _)| *k == key) {
+                Arc::clone(plan)
+            } else {
+                // Local single-flight for bounded pure CPU binding. No
+                // await, I/O or database operation while holding the lock.
+                let plan = Arc::new(self.bind(context)?);
+                if cache.len() >= self.capacity {
+                    cache.pop_front();
                 }
+                cache.push_back((key, Arc::clone(&plan)));
                 plan
             }
+        } else {
+            // Poisoned local cache is never a reason to bypass policy.
+            Arc::new(self.bind(context)?)
         };
         let mut query = query_on(&connection, &plan);
         query.builder = query

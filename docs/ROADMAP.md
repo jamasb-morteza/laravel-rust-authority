@@ -33,9 +33,9 @@ release; never reset a host database automatically.
 | D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections, bounded field-aware search/sort/count/integer aggregates and sorted redacted pages | Grouped aggregates, global/full-text search, sorted keyset, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
-| G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
+| G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, failover/stress/benchmarks |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
-| I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
+| I | Internal explanation, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Inspector/simulation, impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
 | J | No RLS claim | All RLS gates |
 | K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
 | L | Unit, compile-fail, real PG, strict lint, consumer smoke | Property/fuzz, Redis, stress/benchmarks, independent review, package/release |
@@ -432,3 +432,32 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   security review remain open.
 - Next: distributed revision consistency/cache/locks and event
   checkpointing (AUTH-G03/G05/G06/G07/G08).
+
+
+## Distributed consistency, cache and durable consumers (2026-12-04)
+
+- AUTH-G02/G07: synchronous bounded pure plan bind coalesced under the
+  existing per-policy cache lock, no await or I/O while held.
+- AUTH-G03/G06/G07: optional distributed-cache feature, native Laravel
+  named cache/Redis driver and owner-token atomic fill lock. Cache only
+  immutable manifest source, writer version/storage contract and
+  SHA-256 digest mandatory on every load. Bounded timeout/lease,
+  malformed/tampered/contended/unavailable cache falls back to writer;
+  no positive decision cache or authoritative Redis revision.
+- AUTH-G05/G06/G09: transactional audit envelope is the durable outbox.
+  Canonical audit migration adds per-boundary/consumer checkpoint and
+  finite owner lease. Atomic exact-next claim, handler outside claim
+  transaction, owner/cursor/expiry CAS acknowledgement, retry/restart/
+  crash recovery, no revision increment for checkpoint writes.
+- AUTH-G08/G10: ordinary authorization queries explicitly bypass
+  ambient host transaction snapshots and always use current writer.
+  Regression with separate OS worker revocation during REPEATABLE READ;
+  process crash after claim recovers same event by expiry. Dedicated
+  isolated PostgreSQL and Redis integration runner. No existing app
+  services changed.
+- See DISTRIBUTED-CONSISTENCY.md and ADR 0025. First distributed slice:
+  no cross-machine/failover/stress guarantee, no automatic worker,
+  distributed compiled artifact cache, request memo, richer metrics/
+  dead-letter/retention, independent security audit or exactly-once.
+- Next: distributed stress/benchmark and failure/failover testing
+  (AUTH-G08/G09/L03/L07/L08), then operational inspector/diagnostics.
