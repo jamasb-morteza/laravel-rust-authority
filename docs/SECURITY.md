@@ -151,3 +151,16 @@ row identity under writer locks, but caller authorization remains trusted
 host maintenance. Explicit reset disables old Allows AND Denies; do not
 use it as automatic retry. Plan impact and re-provisioning. No dynamic
 delegation or cross-object relation export.
+
+
+FieldProjection returns only row-authorized IDs and independently
+field-authorized values in a common writer statement, with explicit
+Hidden versus SQL NULL. No generic model materialization, untrusted
+filter/sort or raw column exposure. Optional static field catalogs use
+distinct row and field keys; delegation is rejected. Configured write
+guards apply to every patched field on source and stored state and
+fail the entire transaction. Dynamic fields resolve only published
+logical names and retain boundary, release and discriminator checks.
+Hosts must prevent alternate unguarded write/serialization paths,
+trigger side effects on unrequested fields and inference through policy
+visibility. See FIELD-AUTHORIZATION.md.

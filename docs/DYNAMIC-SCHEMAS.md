@@ -252,8 +252,10 @@ keyset and bounded batch all use the same validated IR.
 
 This slice supports runtime logical ABAC, typed ownership, release/object/ability-specific
 RBAC, ReBAC and GBAC, standalone and shared DB tenancy. No backing-table-wide
-permission catalog is attached. Dynamic field read/write policies, protected
-mutations, guarded dynamic fact administration, delegated dynamic grants,
+permission catalog is attached. Dynamic field read/write rules and protected single-record updates are
+available through the same shared compiler and MutationPolicy (see
+FIELD-AUTHORIZATION.md). Dynamic field-specific permission catalogs,
+guarded dynamic fact administration, delegated dynamic grants,
 atomic fact migration, custom unbounded ability IDs, JSON/EAV,
 physical schema provisioning, independent schema-version migration and
 impact analysis remain pending. The host chooses how to validate/approve

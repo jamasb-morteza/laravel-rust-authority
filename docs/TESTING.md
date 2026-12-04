@@ -170,3 +170,16 @@ grant revocation, missing/wrong-object target, static catalog/graph
 bypass rejection, current release fencing, explicit reset, omitted and
 recreated object non-resurrection, Standalone UUID resources and actor.
 No dynamic delegation, fact migration or performance claim.
+
+
+## Field projection and guarded writes
+
+Core: logical field read/write separation, inactive ability and invalid
+logical field/type validation. PostgreSQL: multi-field Hidden/authorized
+NULL/value, row denial, bounded keyset projection, independent static
+direct field Allow/Deny (read and write), all-or-nothing multi-field
+patch, post-state guard, wrong logical/physical name, duplicate patch,
+wrong value type, boundary and object isolation, discriminator-changing
+trigger rollback and stale published policy rejection. Existing suite
+also exercises native typed field reads, state transitions and SoD.
+Dedicated projection performance and inference testing remain pending.

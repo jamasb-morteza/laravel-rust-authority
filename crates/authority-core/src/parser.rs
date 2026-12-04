@@ -63,6 +63,26 @@ pub struct DynamicPermissionSpec {
     pub grants: bool,
 }
 
+/// Independent field rule mode; never creates row access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FieldAccessMode {
+    Read,
+    Write,
+}
+struct ManifestFieldRule {
+    field: String,
+    mode: FieldAccessMode,
+    rule: DynamicRule,
+}
+/// Compiled logical field authorization for a selected ability.
+pub struct CompiledFieldRules<R: Resource> {
+    pub name: String,
+    pub column: &'static str,
+    pub kind: Kind,
+    pub read: Vec<Rule<R>>,
+    pub write: Vec<Rule<R>>,
+}
+
 /// Parsed logical definition, intentionally not an executable policy.
 /// Construct only via bounded parser. Physical mapping and every rule are
 /// validated against the host resource/registry before execution.
@@ -73,6 +93,7 @@ pub struct DynamicManifest {
     abilities: Vec<(String, String)>,
     rules: Vec<DynamicRule>,
     permissions: Vec<DynamicPermissionSpec>,
+    field_rules: Vec<ManifestFieldRule>,
 }
 impl DynamicManifest {
     pub fn parse(source: &str) -> Result<Self, ParseDiagnostic> {
@@ -136,6 +157,66 @@ impl DynamicManifest {
         Ok(schema)
     }
 
+    /// Validate all field rules, including inactive abilities and modes.
+    /// Undeclared access is represented by an empty (deny-all) rule set.
+    pub fn compile_fields<R: DynamicResource>(
+        &self,
+        version: i64,
+        registry: &IdentityRegistry,
+        ability: &str,
+    ) -> Result<Vec<CompiledFieldRules<R>>, ManifestDiagnostic> {
+        let schema = self.build_schema::<R>(version, registry)?;
+        self.compile_fields_on(&schema, registry, ability)
+    }
+
+    fn compile_fields_on<R: DynamicResource>(
+        &self,
+        schema: &DynamicSchema<R>,
+        registry: &IdentityRegistry,
+        ability: &str,
+    ) -> Result<Vec<CompiledFieldRules<R>>, ManifestDiagnostic> {
+        use std::collections::BTreeMap;
+        let err = ManifestDiagnostic::InvalidPolicy;
+        if !self.abilities.iter().any(|(name, _)| name == ability) {
+            return Err(err(Error::InvalidExpression));
+        }
+        let mut groups: BTreeMap<(&str, &str, FieldAccessMode), Vec<DynamicRule>> = BTreeMap::new();
+        for field in &self.field_rules {
+            schema.field(&field.field).map_err(err)?;
+            groups
+                .entry((&field.rule.ability, &field.field, field.mode))
+                .or_default()
+                .push(field.rule.clone());
+        }
+        let mut result = BTreeMap::new();
+        for ((slot, field, mode), rules) in groups {
+            let (_, compiled) = schema.compile(registry, slot, &rules).map_err(err)?;
+            if slot == ability {
+                result.insert((field, mode), compiled);
+            }
+        }
+        // Expose only logical fields declared in the manifest, not native
+        // backing slots. Unspecified read/write rules always deny.
+        self.fields
+            .iter()
+            .map(|field| {
+                let name = field.name();
+                let column = schema.field(name).map_err(err)?;
+                Ok(CompiledFieldRules {
+                    name: name.to_owned(),
+                    column,
+                    kind: field.kind(),
+                    read: result
+                        .remove(&(name, FieldAccessMode::Read))
+                        .unwrap_or_default(),
+                    write: result
+                        .remove(&(name, FieldAccessMode::Write))
+                        .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
     /// Validate the complete manifest against a trusted resource. No
     /// executable policy or source text is returned on validation failure.
     pub fn schema<R: DynamicResource>(
@@ -149,6 +230,7 @@ impl DynamicManifest {
         schema
             .compile(registry, &self.abilities[0].0, &self.rules)
             .map_err(ManifestDiagnostic::InvalidPolicy)?;
+        self.compile_fields_on(&schema, registry, &self.abilities[0].0)?;
         Ok(schema)
     }
     pub fn compile<R: DynamicResource>(
@@ -157,7 +239,9 @@ impl DynamicManifest {
         registry: &IdentityRegistry,
         ability: &str,
     ) -> Result<(R::Ability, Vec<Rule<R>>), ManifestDiagnostic> {
-        self.build_schema::<R>(version, registry)?
+        let schema = self.build_schema::<R>(version, registry)?;
+        self.compile_fields_on(&schema, registry, ability)?;
+        schema
             .compile(registry, ability, &self.rules)
             .map_err(ManifestDiagnostic::InvalidPolicy)
     }
@@ -285,6 +369,7 @@ impl<'a> Parser<'a> {
         self.expect(";")?;
         let (mut fields, mut abilities, mut rules) = (Vec::new(), Vec::new(), Vec::new());
         let mut permissions = Vec::new();
+        let mut field_rules = Vec::new();
         loop {
             self.ws();
             if self.rest().is_empty() {
@@ -315,6 +400,38 @@ impl<'a> Parser<'a> {
                     relationships,
                     grants,
                 });
+            } else if let Some(mode) = if self.word("read_field") {
+                Some(FieldAccessMode::Read)
+            } else if self.word("write_field") {
+                Some(FieldAccessMode::Write)
+            } else {
+                None
+            } {
+                if field_rules.len() + rules.len() >= 256 {
+                    return Err(self.error(PolicyDiagnostic::ComplexityLimit));
+                }
+                let ability = self.ident()?;
+                let field = self.ident()?;
+                let effect = if self.word("allow") {
+                    Effect::Allow
+                } else if self.word("deny") {
+                    Effect::Deny
+                } else if self.word("require") {
+                    Effect::Require
+                } else {
+                    return Err(self.error(PolicyDiagnostic::ExpectedToken));
+                };
+                self.expect_word("when")?;
+                let when = self.expression(0)?;
+                field_rules.push(ManifestFieldRule {
+                    field,
+                    mode,
+                    rule: DynamicRule {
+                        ability,
+                        effect,
+                        when,
+                    },
+                });
             } else {
                 let effect = if self.word("allow") {
                     Effect::Allow
@@ -325,7 +442,7 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(self.error(PolicyDiagnostic::UnexpectedDeclaration));
                 };
-                if rules.len() >= 256 {
+                if rules.len() + field_rules.len() >= 256 {
                     return Err(self.error(PolicyDiagnostic::ComplexityLimit));
                 }
                 let ability = self.ident()?;
@@ -345,6 +462,7 @@ impl<'a> Parser<'a> {
             abilities,
             rules,
             permissions,
+            field_rules,
         })
     }
     fn node(&mut self, depth: usize) -> Result<(), ParseDiagnostic> {
@@ -775,5 +893,34 @@ mod semantic_tests {
         )
         .unwrap();
         assert!(wrong.schema::<Object>(1, &registry).is_err());
+    }
+    #[test]
+    fn field_rules_are_independent_and_validate_inactive_modes() {
+        let registry = registry();
+        let source = format!(
+            "{DECLARATIONS} read_field read total allow when true;
+            write_field write total allow when total <= 100;
+            read_field read state deny when closed == true;"
+        );
+        let manifest = DynamicManifest::parse(&source).unwrap();
+        let read = manifest
+            .compile_fields::<Object>(1, &registry, "read")
+            .unwrap();
+        let total = read.iter().find(|f| f.name == "total").unwrap();
+        assert_eq!(total.column, "amount");
+        assert!(!total.read.is_empty() && total.write.is_empty());
+        let write = manifest
+            .compile_fields::<Object>(1, &registry, "write")
+            .unwrap();
+        let total = write.iter().find(|f| f.name == "total").unwrap();
+        assert!(total.read.is_empty() && !total.write.is_empty());
+        for tail in [
+            "write_field write missing allow when true;",
+            "read_field missing total allow when true;",
+            "write_field write total allow when total == true;",
+        ] {
+            let manifest = DynamicManifest::parse(&format!("{DECLARATIONS} {tail}")).unwrap();
+            assert!(manifest.compile::<Object>(1, &registry, "read").is_err());
+        }
     }
 }

@@ -61,3 +61,8 @@
 - Published object/ability-specific RBAC, ReBAC and GBAC permission paths,
   fixed backing discriminator, reserved release namespaces and audited
   fact operations with explicit permission-reset publication.
+
+- Bounded multi-field projection with Hidden/NULL distinction, optional
+  static field permission catalogs and atomic independently guarded writes.
+- Published dynamic field read/write rules, logical projections and
+  protected typed logical patches.

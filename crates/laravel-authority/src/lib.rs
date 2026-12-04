@@ -5,13 +5,16 @@ pub use authority_core::*;
 pub use authority_laravel::{
     AuditChange, AuditEvent, AuditStore, Authority, AuthorityServiceProvider,
     AuthorizationRevisionChanged, AuthorizedQuery, DelegationDepth, DelegationRequest, DutyAction,
-    DutyStore, FactAdminAction, FactAdministration, FactChange, FactChangeResult, FieldReadPolicy,
-    GrantId, GrantStore, GrantTerms, IdentityLifecycle, MAX_RELATIONSHIP_DEPTH,
-    MAX_ROLE_HIERARCHY_DEPTH, MutationPatch, MutationPolicy, RbacStore, ReadableAttribute,
-    RelationshipStore, RelationshipSubject, RevisionStore, Role, RoleAdminDecision, RoleAdminMode,
-    RoleAdministration, RoleChange, RoleId, TargetAssignmentPolicy, VersionedPolicy,
+    DutyStore, FactAdminAction, FactAdministration, FactChange, FactChangeResult, FieldProjection,
+    FieldReadPolicy, FieldRule, FieldVisibility, GrantId, GrantStore, GrantTerms,
+    IdentityLifecycle, MAX_RELATIONSHIP_DEPTH, MAX_ROLE_HIERARCHY_DEPTH, MutationPatch,
+    MutationPolicy, ProjectedRow, RbacStore, ReadableAttribute, RelationshipStore,
+    RelationshipSubject, RevisionStore, Role, RoleAdminDecision, RoleAdminMode, RoleAdministration,
+    RoleChange, RoleId, TargetAssignmentPolicy, VersionedPolicy,
 };
 pub use authority_relational::ReadScope;
 
 #[cfg(all(feature = "laravel", feature = "dynamic-policy"))]
-pub use authority_laravel::{DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest};
+pub use authority_laravel::{
+    DynamicFieldMutation, DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest,
+};

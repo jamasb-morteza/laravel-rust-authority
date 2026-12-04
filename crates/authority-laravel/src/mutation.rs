@@ -2,7 +2,7 @@
 //! caller-controlled builder. Only trusted application configuration defines
 //! mutation ability, writable fields and the mandatory postcondition.
 use crate::{
-    VersionedPolicy, identity_condition, lower,
+    FieldRule, VersionedPolicy, identity_condition, lower,
     revision::{Eligibility, current_revision, require_identity},
     value_expr,
 };
@@ -96,7 +96,7 @@ impl<R: Resource> MutationPatch<R> {
         )
     }
 
-    fn insert(
+    pub(crate) fn insert(
         mut self,
         name: &'static str,
         kind: Kind,
@@ -126,6 +126,7 @@ pub struct MutationPolicy<R: Resource> {
     writable: BTreeSet<&'static str>,
     duty: Option<crate::DutyAction>,
     transition: Option<TransitionConstraint<R>>,
+    field_rules: Option<BTreeMap<&'static str, FieldRule<R>>>,
 }
 
 impl<R: Resource> MutationPolicy<R> {
@@ -158,6 +159,7 @@ impl<R: Resource> MutationPolicy<R> {
             writable: fields,
             duty: None,
             transition: None,
+            field_rules: None,
         })
     }
 
@@ -175,6 +177,27 @@ impl<R: Resource> MutationPolicy<R> {
             return Err(abort_with(422, "Transition constraint already configured"));
         }
         self.transition = Some(constraint);
+        Ok(self)
+    }
+
+    /// Require independently authorized fields on both locked pre-state
+    /// and stored post-state. All configured writable columns need a rule.
+    /// Empty rules deny. No partial patch or replacement of a guard.
+    pub fn with_field_rules(mut self, rules: Vec<FieldRule<R>>) -> laravel::Result<Self> {
+        if self.field_rules.is_some() || rules.len() != self.writable.len() {
+            return Err(abort_with(
+                422,
+                "Invalid or duplicate field write configuration",
+            ));
+        }
+        let mut mapped = BTreeMap::new();
+        for rule in rules {
+            rule.validate(&self.before)?;
+            if !self.writable.contains(rule.column) || mapped.insert(rule.column, rule).is_some() {
+                return Err(abort_with(422, "Invalid or duplicate field write rule"));
+            }
+        }
+        self.field_rules = Some(mapped);
         Ok(self)
     }
 
@@ -226,6 +249,15 @@ impl<R: Resource> MutationPolicy<R> {
             .after
             .bind_authorization(context, self.before.ability())
             .map_err(|_| abort_with(403, "Invalid mutation context"))?;
+        let mut field_guard: db::Condition = db::expr(true).into();
+        if let Some(rules) = &self.field_rules {
+            for name in patch.values.keys() {
+                let rule = rules
+                    .get(name)
+                    .ok_or_else(|| abort_with(403, "Mutation field denied"))?;
+                field_guard &= rule.condition(&self.before, context, &connection)?;
+            }
+        }
         let version = self.before.version();
         let audit_action = if target.is_some() {
             "resource_assigned"
@@ -252,7 +284,11 @@ impl<R: Resource> MutationPolicy<R> {
                     let authorized = connection
                         .table(R::TABLE)
                         .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-                        .filter(lower(&connection, before.predicate()) & fence.clone())
+                        .filter(
+                            lower(&connection, before.predicate())
+                                & fence.clone()
+                                & field_guard.clone(),
+                        )
                         .select([R::ID_FIELD]);
                     // Builder's validated compiler produces quoted identifiers and native
                     // placeholders; execute it on the transaction, not its pool.
@@ -313,7 +349,7 @@ impl<R: Resource> MutationPolicy<R> {
                     let post_sql = connection
                         .table(R::TABLE)
                         .filter(col(R::ID_FIELD).eq(value_expr(id.value().as_value())))
-                        .filter(lower(&connection, after.predicate()) & fence)
+                        .filter(lower(&connection, after.predicate()) & fence & field_guard)
                         .filter(target.as_ref().map(|guard| guard.expected.clone()))
                         .select(if let Some(constraint) = &self.transition {
                             constraint

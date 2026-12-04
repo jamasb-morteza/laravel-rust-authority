@@ -228,6 +228,16 @@ permission namespaces and require explicit reset of prior dynamic facts.
 See docs/DYNAMIC-SCHEMAS.md for the fixed discriminator contract,
 administrative trust requirements and release migration limitations.
 
+## Independent field authorization
+
+FieldProjection provides bounded multi-field read/redaction in one
+writer statement, with Hidden distinct from an authorized NULL.
+FieldRule supports independent static permissions and transactional
+write checks; dynamic manifests can declare read_field/write_field
+rules per logical ability and field. Dynamic protected updates use the
+same mutation, context, revision and audit paths. See
+docs/FIELD-AUTHORIZATION.md.
+
 ## Verification
 
 ~~~sh

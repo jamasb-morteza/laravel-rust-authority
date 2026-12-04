@@ -24,8 +24,11 @@ and Some(Some(value)) for authorized data. page returns only authorized IDs
 and that column in one bounded keyset query. No arbitrary projection,
 aggregate, search, or unrestricted full-row materialization is provided.
 Text decodes to owned String; bigint, boolean and UUID remain native.
-As with other scopes, the host verifies context freshness. Multi-column
-redaction, per-field permission catalogs and inference-safe search are pending.
+As with other scopes, the host verifies context freshness. FieldProjection
+now supports multi-column redaction and FieldRule supports independent
+static permission catalogs and write guards. Dynamic logical field rules
+use the same projection/mutation modules. See FIELD-AUTHORIZATION.md.
+Inference-safe search and dynamic field permission catalogs remain pending.
 
 ## Update (F07 / F08 / F09)
 

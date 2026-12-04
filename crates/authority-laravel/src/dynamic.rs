@@ -1,9 +1,10 @@
 //! Immutable published runtime manifests. One authoritative version,
 //! one compiler, one audited revision transaction.
 use crate::{
-    Authority, AuthorizedQuery, DelegationDepth, GrantId, GrantTerms, RelationshipSubject, RoleId,
-    VersionedPolicy,
+    Authority, AuthorizedQuery, DelegationDepth, FieldRule, GrantId, GrantTerms, MutationPatch,
+    MutationPolicy, ProjectedRow, RelationshipSubject, RoleId, VersionedPolicy,
     audit::AuditMeta,
+    fields::project,
     grants::{RootGrant, issue_root},
     mutation::execute_select,
     rbac::{change_direct_permission, change_role_permission},
@@ -13,8 +14,8 @@ use crate::{
 };
 use authority_core::{
     AuthorizationBoundary, AuthorizationContext, DynamicManifest, DynamicPermissionSpec,
-    DynamicResource, EntityIdentity, Identifier, Kind, PermissionCatalog, PermissionEffect,
-    Resource, ResourceId, SecurityId, dynamic_permission_key,
+    DynamicResource, DynamicValue, EntityIdentity, Identifier, Kind, PermissionCatalog,
+    PermissionEffect, Resource, ResourceId, SecurityId, TypedExpr, dynamic_permission_key,
 };
 use laravel::{
     abort_with,
@@ -304,12 +305,33 @@ impl DynamicSchemaRegistry {
                 None,
             )
         };
+        let mut read_fields = BTreeMap::new();
+        let mut write_fields = BTreeMap::new();
+        for field in manifest
+            .compile_fields::<R>(
+                row.policy_version,
+                self.authority.registry(),
+                logical_ability,
+            )
+            .map_err(|_| abort_with(422, "Invalid published field rules"))?
+        {
+            let read = FieldRule::from_column(field.column, field.kind, field.read)?;
+            read.validate(&inner)?;
+            read_fields.insert(field.name.clone(), read);
+            if !field.write.is_empty() {
+                let write = FieldRule::from_column(field.column, field.kind, field.write)?;
+                write.validate(&inner)?;
+                write_fields.insert(field.name, write);
+            }
+        }
         Ok(DynamicPolicy {
             inner,
             boundary,
             object: object.to_owned(),
             discriminator,
             permission,
+            read_fields,
+            write_fields,
         })
     }
 }
@@ -377,6 +399,8 @@ pub struct DynamicPolicy<R: Resource> {
     object: String,
     discriminator: &'static str,
     permission: Option<DynamicPermission>,
+    read_fields: BTreeMap<String, FieldRule<R>>,
+    write_fields: BTreeMap<String, FieldRule<R>>,
 }
 #[derive(Clone, Copy)]
 struct DynamicPermission {
@@ -393,6 +417,85 @@ impl<R: Resource> DynamicPolicy<R> {
             return Err(abort_with(403, "Dynamic policy boundary mismatch"));
         }
         self.inner.query(context).await
+    }
+
+    fn selected_fields(&self, names: &[&str]) -> laravel::Result<BTreeMap<String, &FieldRule<R>>> {
+        if names.is_empty() || names.len() > 64 {
+            return Err(abort_with(422, "Invalid field selection"));
+        }
+        let mut selected = BTreeMap::new();
+        for name in names {
+            let rule = self
+                .read_fields
+                .get(*name)
+                .ok_or_else(|| abort_with(422, "Unknown logical field"))?;
+            if selected.insert((*name).to_owned(), rule).is_some() {
+                return Err(abort_with(422, "Duplicate logical field"));
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Logical field names only. A declared field without a Read rule is hidden.
+    pub async fn read_fields(
+        &self,
+        context: &AuthorizationContext,
+        id: ResourceId<R>,
+        names: &[&str],
+    ) -> laravel::Result<Option<ProjectedRow<R::Id>>>
+    where
+        R::Id: db::Decode,
+    {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
+        let selected = self.selected_fields(names)?;
+        Ok(project(&self.inner, context, &selected, Some(id), None, 1)
+            .await?
+            .pop())
+    }
+    pub async fn page_fields(
+        &self,
+        context: &AuthorizationContext,
+        after: Option<ResourceId<R>>,
+        limit: u64,
+        names: &[&str],
+    ) -> laravel::Result<Vec<ProjectedRow<R::Id>>>
+    where
+        R::Id: db::Decode,
+    {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
+        let selected = self.selected_fields(names)?;
+        project(&self.inner, context, &selected, None, after, limit).await
+    }
+
+    /// Choose a bounded trusted set of logical writable fields. All fields
+    /// must have declared Write rules for this logical ability. The dynamic
+    /// object discriminator is enforced again on the stored state.
+    pub fn into_mutation(mut self, names: &[&str]) -> laravel::Result<DynamicFieldMutation<R>> {
+        if names.is_empty() || names.len() > 64 {
+            return Err(abort_with(422, "Invalid dynamic writable field set"));
+        }
+        let mut mapping = BTreeMap::new();
+        let mut rules = Vec::new();
+        for name in names {
+            let rule = self
+                .write_fields
+                .remove(*name)
+                .ok_or_else(|| abort_with(403, "Logical field has no write rules"))?;
+            mapping.insert((*name).to_owned(), (rule.column, rule.kind));
+            rules.push(rule);
+        }
+        let writable = rules.iter().map(|rule| rule.column).collect::<Vec<_>>();
+        let policy = MutationPolicy::new(self.inner, &writable, TypedExpr::always())?
+            .with_field_rules(rules)?;
+        Ok(DynamicFieldMutation {
+            policy,
+            boundary: self.boundary,
+            mapping,
+        })
     }
 
     /// Trusted maintenance only. Every fact change requires the exact
@@ -584,5 +687,54 @@ impl<R: Resource> DynamicPolicy<R> {
             return Err(abort_with(404, "Dynamic object record unavailable"));
         }
         Ok(())
+    }
+}
+
+/// Protected single-row update of declared dynamic fields. The caller cannot
+/// change the logical object, tenant, identity, or backing column mapping.
+pub struct DynamicFieldMutation<R: Resource> {
+    policy: MutationPolicy<R>,
+    boundary: AuthorizationBoundary,
+    mapping: BTreeMap<String, (&'static str, Kind)>,
+}
+impl<R: Resource> DynamicFieldMutation<R> {
+    pub fn with_duty(mut self, action: crate::DutyAction) -> Self {
+        self.policy = self.policy.with_duty(action);
+        self
+    }
+    pub async fn update<F>(
+        &self,
+        context: &AuthorizationContext,
+        id: ResourceId<R>,
+        values: Vec<(String, DynamicValue)>,
+        verify: F,
+    ) -> laravel::Result<()>
+    where
+        F: AsyncFnOnce(&mut db::AnyTransaction<'_>, &AuthorizationContext) -> laravel::Result<bool>,
+    {
+        if context.boundary() != self.boundary || values.is_empty() || values.len() > 64 {
+            return Err(abort_with(
+                403,
+                "Invalid dynamic mutation boundary or patch",
+            ));
+        }
+        let mut patch = MutationPatch::<R>::new();
+        for (name, value) in values {
+            let (column, kind) = self
+                .mapping
+                .get(&name)
+                .ok_or_else(|| abort_with(403, "Logical field not writable"))?;
+            let (actual, value) = match value {
+                DynamicValue::Integer(v) => (Kind::Integer, db::Value::BigInteger(Some(v))),
+                DynamicValue::Boolean(v) => (Kind::Boolean, db::Value::Boolean(Some(v))),
+                DynamicValue::Uuid(v) => (Kind::Uuid, db::Value::Uuid(Some(v))),
+                DynamicValue::Text(v) => (Kind::Text, db::Value::Text(Some(v.into()))),
+            };
+            if *kind != actual {
+                return Err(abort_with(422, "Dynamic field value type mismatch"));
+            }
+            patch = patch.insert(column, *kind, value)?;
+        }
+        self.policy.update(context, id, patch, verify).await
     }
 }

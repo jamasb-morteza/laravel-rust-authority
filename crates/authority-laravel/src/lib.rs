@@ -27,9 +27,13 @@ pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, R
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
-pub use dynamic::{DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest};
+pub use dynamic::{
+    DynamicFieldMutation, DynamicPolicy, DynamicSchemaRegistry, PreparedDynamicManifest,
+};
 pub use fact_administration::{FactAdminAction, FactAdministration, FactChange, FactChangeResult};
-pub use fields::{FieldReadPolicy, ReadableAttribute};
+pub use fields::{
+    FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, ProjectedRow, ReadableAttribute,
+};
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
 pub use lifecycle::IdentityLifecycle;
 pub use mutation::{MutationPatch, MutationPolicy, TargetAssignmentPolicy};

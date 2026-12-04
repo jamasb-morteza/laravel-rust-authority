@@ -2946,6 +2946,200 @@ async fn tenant_local_ids_mutation_and_fields() -> laravel::Result<()> {
         vec![Rule::allow(Ability::View, TypedExpr::always())],
     )?;
     assert_eq!(fields.read(&ctx, ResourceId::new(1)).await?, Some(None));
+    // A row-visible but field-hidden result differs from an authorized NULL.
+    use authority_laravel::{FieldProjection, FieldRule, FieldVisibility};
+    let projection = FieldProjection::new(
+        authority.policy(
+            2,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        vec![
+            FieldRule::new(title, vec![Rule::allow(Ability::View, TypedExpr::always())])?,
+            FieldRule::new(locked, vec![Rule::deny(Ability::View, TypedExpr::always())])?,
+        ],
+    )?;
+    let result = projection.read(&ctx, ResourceId::new(1)).await?.unwrap();
+    assert_eq!(
+        result.fields.get("title"),
+        Some(&FieldVisibility::Visible(None))
+    );
+    assert_eq!(result.fields.get("locked"), Some(&FieldVisibility::Hidden));
+    assert!(projection.read(&ctx, ResourceId::new(99)).await?.is_none());
+    assert_eq!(projection.page(&ctx, None, 10).await?.len(), 1);
+    let catalog = PermissionCatalog::<CompositeFile>::new(vec![Permission::new(
+        Ability::View,
+        "composite.field.title",
+    )])
+    .unwrap();
+    let field_rbac = authority.rbac(catalog.clone());
+    field_rbac.provision(b).await?;
+    let restricted = FieldProjection::new(
+        authority.policy(
+            2,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        vec![FieldRule::new(title, vec![])?.with_permissions(catalog)?],
+    )?;
+    assert_eq!(
+        restricted
+            .read(&ctx, ResourceId::new(1))
+            .await?
+            .unwrap()
+            .fields["title"],
+        FieldVisibility::Hidden
+    );
+    field_rbac
+        .grant_direct_permission(b, ctx.actor(), Ability::View)
+        .await?;
+    assert_eq!(
+        restricted
+            .read(&ctx, ResourceId::new(1))
+            .await?
+            .unwrap()
+            .fields["title"],
+        FieldVisibility::Visible(None)
+    );
+    field_rbac
+        .deny_direct_permission(b, ctx.actor(), Ability::View)
+        .await?;
+    assert_eq!(
+        restricted
+            .read(&ctx, ResourceId::new(1))
+            .await?
+            .unwrap()
+            .fields["title"],
+        FieldVisibility::Hidden
+    );
+    let write_catalog = PermissionCatalog::<CompositeFile>::new(vec![Permission::new(
+        Ability::Update,
+        "composite.field.title_write",
+    )])
+    .unwrap();
+    let write_rbac = authority.rbac(write_catalog.clone());
+    write_rbac.provision(b).await?;
+    let restricted_edit = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["title"],
+        TypedExpr::always(),
+    )?
+    .with_field_rules(vec![
+        FieldRule::new(title, vec![])?.with_permissions(write_catalog)?,
+    ])?;
+    assert!(
+        restricted_edit
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set(title, "forbidden")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    write_rbac
+        .grant_direct_permission(b, ctx.actor(), Ability::Update)
+        .await?;
+    restricted_edit
+        .update(
+            &ctx,
+            ResourceId::new(1),
+            MutationPatch::new().set(title, "permitted")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    write_rbac
+        .deny_direct_permission(b, ctx.actor(), Ability::Update)
+        .await?;
+    assert!(
+        restricted_edit
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new().set(title, "forbidden")?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    let guarded = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["title", "locked"],
+        TypedExpr::always(),
+    )?
+    .with_field_rules(vec![
+        FieldRule::new(title, vec![Rule::allow(Ability::Update, locked.eq(false))])?,
+        FieldRule::new(
+            locked,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+        )?,
+    ])?;
+    let old = projection.read(&ctx, ResourceId::new(1)).await?.unwrap();
+    // The title write permission must also hold on the stored state.
+    assert!(
+        guarded
+            .update(
+                &ctx,
+                ResourceId::new(1),
+                MutationPatch::new()
+                    .set(title, "forbidden")?
+                    .set(locked, true)?,
+                async |_, _| Ok(true)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        projection.read(&ctx, ResourceId::new(1)).await?.unwrap(),
+        old
+    );
+    let no_guard = MutationPolicy::new(
+        authority.policy(
+            2,
+            Ability::Update,
+            vec![Rule::allow(Ability::Update, TypedExpr::always())],
+            4,
+        )?,
+        &["title", "locked"],
+        TypedExpr::always(),
+    )?;
+    assert!(
+        no_guard
+            .with_field_rules(vec![FieldRule::new(title, vec![])?])
+            .is_err()
+    );
+    guarded
+        .update(
+            &ctx,
+            ResourceId::new(1),
+            MutationPatch::new().set(title, "allowed")?,
+            async |_, _| Ok(true),
+        )
+        .await?;
+    assert_eq!(
+        projection
+            .read(&ctx, ResourceId::new(1))
+            .await?
+            .unwrap()
+            .fields
+            .get("title"),
+        Some(&FieldVisibility::Visible(Some(TransitionValue::Text(
+            "allowed".into()
+        ))))
+    );
     let edit = MutationPolicy::new(
         authority.policy(
             2,
@@ -4435,6 +4629,245 @@ async fn dynamic_permissions_equivalence() -> laravel::Result<()> {
 }
 
 #[cfg(feature = "dynamic-policy")]
+async fn dynamic_field_equivalence() -> laravel::Result<()> {
+    use authority_laravel::FieldVisibility;
+    let b = boundary(74_i64);
+    let authority = bigint_authority();
+    initialize(b, 1).await?;
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let foreign = verified_context(boundary(73_i64), principal(boundary(73_i64), 7_i64)).await?;
+    let conn = db::default_connection()?;
+    conn.query(
+        "INSERT INTO authority_test_custom_objects VALUES
+        (1,74,'invoices',100,NULL,false),(2,74,'invoices',200,'private',true),
+        (3,74,'tickets',100,'ticket',false),(4,74,'invoices',400,'trigger',false),
+        (5,74,'invoices',500,'private',false)",
+    )
+    .statement()
+    .await?;
+    let registry = authority.dynamic_schemas();
+    let source = "object invoices discriminator object_kind;
+        field total integer number_slot; field note text text_slot; field closed boolean locked;
+        ability read view; ability edit update; permission read; permission edit;
+        read_field read total allow when true;
+        read_field read note allow when closed == false;
+        read_field read note deny when total >= 500;
+        write_field edit note allow when closed == false;
+        write_field edit total allow when closed == false;
+        write_field edit total require when total <= 400;";
+    assert!(
+        registry
+            .prepare::<CustomObject>(&format!(
+                "{source} read_field read missing allow when true;"
+            ))
+            .is_err()
+    );
+    assert!(
+        registry
+            .prepare::<CustomObject>(&format!(
+                "{source} write_field edit note allow when total == true;"
+            ))
+            .is_err()
+    );
+    assert!(
+        registry
+            .prepare::<CustomObject>(&format!("{source} read_field absent note allow when true;"))
+            .is_err()
+    );
+    let manifest = registry.prepare::<CustomObject>(source)?;
+    registry.publish(b, 1, 2, &[manifest]).await?;
+    let read = registry
+        .load::<CustomObject>(b, "invoices", "read", 8)
+        .await?;
+    let edit = registry
+        .load::<CustomObject>(b, "invoices", "edit", 8)
+        .await?;
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(1), &["total", "note"])
+            .await?
+            .is_none()
+    );
+    read.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    edit.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    let names = ["total", "note", "closed"];
+    let rows = read.page_fields(&ctx, None, 10, &names).await?;
+    assert_eq!(
+        rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![1, 2, 4, 5]
+    );
+    assert_eq!(
+        rows[0].fields["total"],
+        FieldVisibility::Visible(Some(TransitionValue::Integer(100)))
+    );
+    assert_eq!(rows[0].fields["note"], FieldVisibility::Visible(None));
+    assert_eq!(rows[1].fields["note"], FieldVisibility::Hidden);
+    assert_eq!(rows[3].fields["note"], FieldVisibility::Hidden);
+    assert_eq!(rows[0].fields["closed"], FieldVisibility::Hidden);
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(3), &names)
+            .await?
+            .is_none()
+    );
+    assert!(
+        read.read_fields(&foreign, ResourceId::new(1), &names)
+            .await
+            .is_err()
+    );
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(1), &["number_slot"])
+            .await
+            .is_err()
+    );
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(1), &["note", "note"])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        read.page_fields(&ctx, Some(ResourceId::new(1)), 1, &names)
+            .await?[0]
+            .id,
+        2
+    );
+    assert!(
+        registry
+            .load::<CustomObject>(b, "invoices", "read", 8)
+            .await?
+            .into_mutation(&["note"])
+            .is_err()
+    );
+    assert!(
+        registry
+            .load::<CustomObject>(b, "invoices", "edit", 8)
+            .await?
+            .into_mutation(&["closed"])
+            .is_err()
+    );
+    let edit = edit.into_mutation(&["note", "total"])?;
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: &AuthorizationContext| Ok(true);
+    let note = || vec![("note".to_owned(), DynamicValue::Text("edited".into()))];
+    for id in [2, 3, 999] {
+        assert!(
+            edit.update(&ctx, ResourceId::new(id), note(), verify)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        edit.update(&foreign, ResourceId::new(1), note(), verify)
+            .await
+            .is_err()
+    );
+    assert!(
+        edit.update(
+            &ctx,
+            ResourceId::new(1),
+            vec![("number_slot".into(), DynamicValue::Integer(10))],
+            verify
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        edit.update(
+            &ctx,
+            ResourceId::new(1),
+            vec![("note".into(), DynamicValue::Boolean(true))],
+            verify
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        edit.update(
+            &ctx,
+            ResourceId::new(1),
+            vec![
+                ("note".into(), DynamicValue::Text("a".into())),
+                ("note".into(), DynamicValue::Text("b".into()))
+            ],
+            verify
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        edit.update(
+            &ctx,
+            ResourceId::new(1),
+            vec![
+                ("note".into(), DynamicValue::Text("rejected".into())),
+                ("total".into(), DynamicValue::Integer(401))
+            ],
+            verify
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        read.read_fields(&ctx, ResourceId::new(1), &names)
+            .await?
+            .unwrap()
+            .fields,
+        rows[0].fields
+    );
+    edit.update(&ctx, ResourceId::new(1), note(), verify)
+        .await?;
+    assert_eq!(
+        read.read_fields(&ctx, ResourceId::new(1), &names)
+            .await?
+            .unwrap()
+            .fields["note"],
+        FieldVisibility::Visible(Some(TransitionValue::Text("edited".into())))
+    );
+    conn.query("CREATE FUNCTION authority_test_field_rewrite() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.id=4 AND NEW.tenant_id=74 THEN NEW.object_kind='tickets'; END IF; RETURN NEW; END $$").statement().await?;
+    conn.query(
+        "CREATE TRIGGER authority_test_field_rewrite BEFORE UPDATE ON authority_test_custom_objects
+        FOR EACH ROW EXECUTE FUNCTION authority_test_field_rewrite()",
+    )
+    .statement()
+    .await?;
+    assert!(
+        edit.update(&ctx, ResourceId::new(4), note(), verify)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        read.read_fields(&ctx, ResourceId::new(4), &names)
+            .await?
+            .unwrap()
+            .fields["note"],
+        FieldVisibility::Visible(Some(TransitionValue::Text("trigger".into())))
+    );
+    read.change_direct_permission(ctx.actor(), Some(PermissionEffect::Deny))
+        .await?;
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(1), &names)
+            .await?
+            .is_none()
+    );
+    read.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
+        .await?;
+    registry
+        .publish_reset_permissions(b, 2, 3, &[registry.prepare::<CustomObject>(source)?])
+        .await?;
+    assert!(
+        read.read_fields(&ctx, ResourceId::new(1), &names)
+            .await
+            .is_err()
+    );
+    assert!(
+        edit.update(&ctx, ResourceId::new(1), note(), verify)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "dynamic-policy")]
 struct StandaloneCustomObject;
 #[cfg(feature = "dynamic-policy")]
 impl Resource for StandaloneCustomObject {
@@ -5554,6 +5987,8 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         Box::pin(dynamic_schema_equivalence()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_permissions_equivalence()).await?;
+        #[cfg(feature="dynamic-policy")]
+        Box::pin(dynamic_field_equivalence()).await?;
         #[cfg(feature="dynamic-policy")]
         Box::pin(dynamic_standalone_equivalence()).await?;
         Box::pin(uuid_equivalence()).await?;

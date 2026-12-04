@@ -309,3 +309,28 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - See DYNAMIC-SCHEMAS.md and ADR 0019. Next: AUTH-F03 advanced field
   authorization, including dynamic object field policies, then AUTH-F09
   transaction-branded authorized resource types.
+
+## Independent field authorization (2026-12-04)
+
+- AUTH-F03 / D08: FieldProjection with bounded multi-column redaction,
+  explicit Hidden versus authorized NULL/native owned value, same writer
+  statement and revision/context fences for all fields. Existing
+  FieldReadPolicy shares the FieldRule guard implementation.
+- Independent static field Read/Write rule sets and optional static
+  permission catalog (no field delegation). Mandatory guards on each
+  patched field, applied to locked source/UPDATE and actual stored state;
+  whole patch rollback on failure. Existing transition, target, SoD
+  and audit contracts retained.
+- Dynamic manifests accept read_field/write_field declarations for
+  logical ability/field, validated across all modes/abilities. Current
+  published policy supports logical-name projection and typed protected
+  update; boundary, version and discriminator remain fenced. Missing
+  read rules hide and missing write rules deny. No native column access
+  or implicit field Allow from row access. No new dependency/table.
+- See FIELD-AUTHORIZATION.md and ADR 0020. Dynamic field-specific
+  permission catalogs, inference-safe search/sort/aggregate, nullable
+  updates, richer masking, field-specific audit, benchmarks and
+  independent review remain open.
+- Next: AUTH-F09 transaction-branded authorized resource types,
+  followed by protected create/delete/bulk and dynamic permission
+  migration.

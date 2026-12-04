@@ -16,6 +16,13 @@ pub struct DynamicField {
     kind: Kind,
 }
 impl DynamicField {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub const fn kind(&self) -> Kind {
+        self.kind
+    }
+
     pub fn new(name: impl Into<String>, column: impl Into<String>, kind: Kind) -> Self {
         Self {
             name: name.into(),
@@ -206,7 +213,7 @@ impl<R: Resource> DynamicSchema<R> {
         ValidatedPolicy::new(compiled.clone())?;
         Ok((requested, compiled))
     }
-    fn field(&self, name: &str) -> Result<&'static str, Error> {
+    pub(crate) fn field(&self, name: &str) -> Result<&'static str, Error> {
         self.fields
             .get(name)
             .copied()
