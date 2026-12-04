@@ -715,3 +715,28 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   timed out at 300 seconds before measurements; temporary target removed.
   Actual multi-host network/failover, optimized workload evidence,
   independent security review and publication remain release gates.
+
+
+## Production release gates (2026-12-04)
+
+- Protected administrative capability provisioning implemented:
+  fixed exact grant-mode replacement/revoke, active eligible recipient,
+  separate actors and management/approval policies, durable ticket,
+  shared RBAC predicate/executor, atomic target/approver audit.
+- Logical backup/restore fixture passed: earlier snapshot resurrects
+  revoked state, external exact data/sequence checkpoint rejects both
+  earlier-revision and same-revision terminal-read rollback; current
+  dump matches and preserves deny, generation, audit, consumed/cancelled
+  tickets and durable consumer cursor. No automatic failover/admission.
+- Third-party notices: 407 verified archives, 739 actual notice files,
+  11 unresolved archive notice reviews, unsigned review bundle.
+- See CAPABILITY-ADMINISTRATION.md, RECOVERY.md, DEPENDENCY-INVENTORY.md
+  and ADR 0034. Independent security/legal/provenance review, actual
+  multi-host failover/PITR, supported version matrix, production host
+  admission/authentication and coordinated registry release remain open.
+
+
+- Optimized benchmark retry (four jobs, 600-second cap) timed out
+  compiling the integration test before workload execution. Temporary
+  target removed; test-profile stress passed. Optimized and multi-host
+  validation remain open.

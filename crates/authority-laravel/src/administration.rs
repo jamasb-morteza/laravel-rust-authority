@@ -304,17 +304,34 @@ async fn current_mode(
     actor: EntityIdentity,
     role: RoleId,
 ) -> laravel::Result<Option<RoleAdminMode>> {
+    let key = boundary.key();
+    let principal_type = actor.entity_type();
+    let principal_key = actor.id().key();
+    let role_id = role.get();
+    if !eligible_administrator(tx, boundary, actor, role).await? {
+        return Ok(None);
+    }
+    let mode=db::query!(tx,"SELECT mode FROM authority_role_administrators
+        WHERE boundary_key={key} AND principal_type={principal_type} AND principal_key={principal_key}
+        AND role_id={role_id}").scalar::<i16>().await?;
+    mode.map(RoleAdminMode::from_code).transpose()
+}
+
+/// Exact effective role eligibility, independent of administrative mode.
+pub(crate) async fn eligible_administrator(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    actor: EntityIdentity,
+    role: RoleId,
+) -> laravel::Result<bool> {
     require_identity(tx, boundary, actor, Eligibility::Actor).await?;
     let key = boundary.key();
     let principal_type = actor.entity_type();
     let principal_key = actor.id().key();
     let role_id = role.get();
-    let mode=db::query!(tx,"SELECT admin.mode
-                FROM authority_role_administrators admin
-                JOIN authority_roles target_role ON target_role.boundary_key=admin.boundary_key AND target_role.id=admin.role_id
-                WHERE admin.boundary_key={key} AND admin.principal_type={principal_type}
-                  AND admin.principal_key={principal_key} AND admin.role_id={role_id}
-                  AND (target_role.unrestricted OR EXISTS (SELECT 1 FROM authority_role_entity_types t
+    let allowed=db::query!(tx,"SELECT EXISTS(SELECT 1 FROM authority_roles target_role
+       WHERE target_role.boundary_key={key} AND target_role.id={role_id}
+       AND (target_role.unrestricted OR EXISTS (SELECT 1 FROM authority_role_entity_types t
                       WHERE t.boundary_key={key} AND t.role_id={role_id} AND t.entity_type={principal_type}))
                   AND EXISTS (
                       SELECT 1 FROM authority_principal_roles a
@@ -329,7 +346,6 @@ async fn current_mode(
                       JOIN authority_role_permissions p ON p.boundary_key=c.boundary_key AND p.role_id=c.descendant_role_id
                       JOIN authority_principal_permissions d ON d.boundary_key=p.boundary_key AND d.permission_id=p.permission_id
                       WHERE c.boundary_key={key} AND c.ancestor_role_id={role_id}
-                        AND d.principal_type={principal_type} AND d.principal_key={principal_key} AND d.effect=2)
-            ").scalar::<i16>().await?;
-    mode.map(RoleAdminMode::from_code).transpose()
+                        AND d.principal_type={principal_type} AND d.principal_key={principal_key} AND d.effect=2))").scalar::<bool>().await?;
+    Ok(allowed == Some(true))
 }

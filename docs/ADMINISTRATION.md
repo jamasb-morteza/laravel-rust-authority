@@ -195,3 +195,10 @@ See APPROVALS.md for package-owned exact-command approvals, rollback and
 replay protection, independent static/dynamic fact-change approval and
 protected static/dynamic policy publication. Trusted maintenance APIs
 remain separate and must not be used by untrusted request handlers.
+
+
+## Administrative capability provisioning
+
+See CAPABILITY-ADMINISTRATION.md for protected exact-mode grant/revoke,
+independent approval, current eligible role/active recipient checks and
+atomic audit. Do not expose the raw bootstrap methods to request handlers.

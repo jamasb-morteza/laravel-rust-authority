@@ -380,3 +380,15 @@ operations with graph/type/SoD validation. Separate native application
 processes share only the disposable PostgreSQL writer, not caches/pools.
 See FINAL-WORKFLOWS.md. Dependency archive verification and license
 metadata inventory are described in DEPENDENCY-INVENTORY.md.
+
+
+## Production gate fixtures
+
+The protected_capability_provisioning fixture validates current recipient
+eligibility, exact mode, independent actors, rollback, replay, actual
+role administration and suspended-recipient revocation. The separate
+test-backup-restore.sh fixture executes real custom pg_dump/pg_restore
+against a disposable PostgreSQL cluster, demonstrating stale resurrection,
+same-revision read terminal-state mismatch, current checkpoint match,
+restored deny/lifecycle/approval/audit/consumer state. Both are included
+in automated validation and CI. See RECOVERY.md.

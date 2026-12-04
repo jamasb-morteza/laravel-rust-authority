@@ -152,9 +152,8 @@ publication and consumption roll back on failure. Old scopes are fenced.
 
 Guarded role-definition operations and durable diagnostic read tickets
 are now supported; see FINAL-WORKFLOWS.md. Diagnostic consumption links
-an operator audit row without advancing revision. Remaining: guarded
-administrative capability provisioning, independent external security
-review, production host adapters, approval notifications/UI, retention
+an operator audit row without advancing revision. Protected capability provisioning is available (CAPABILITY-ADMINISTRATION.md).
+Remaining: independent external security review, production host adapters, approval notifications/UI, retention
 and distributed failover/restore fencing. There is no package-owned approval
 request/assignment queue; a distinct authorized approver creates the
 final reviewed ticket directly.

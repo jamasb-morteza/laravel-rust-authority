@@ -28,13 +28,32 @@ BSD, ISC, Zlib, BSL, 0BSD, Unlicense and LLVM exceptions.
 r-efi 5.3.0 and 6.0.0 declare MIT OR Apache-2.0 OR LGPL-2.1-or-later;
 webpki-roots and webpki-root-certs 1.0.12 declare CDLA-Permissive-2.0.
 These are declared alternatives/terms, not a legal conclusion.
-Fourteen archives have no matching conventional notice filename:
-crc-catalog, encodify, jni, jni-macros, jni-sys-macros, mail-builder,
-objc2-core-foundation, objc2-system-configuration, both r-efi versions,
+The previous filename-only heuristic missed REUSE-style LICENSES
+directories. Updated inventory includes their text files: crc-catalog,
+encodify and mail-builder each include MIT/Apache texts there.
+Eleven archives still have no recognized notice member:
+jni, jni-macros, jni-sys-macros, objc2-core-foundation,
+objc2-system-configuration, both r-efi versions,
 rustls-platform-verifier-android, valuable and two winapi target crates.
-This heuristic is not proof of missing legal notices; inspect embedded
-source headers, upstream license terms and distribution obligations.
+A local source/README header probe found licensing indicators in jni,
+jni-macros, valuable and the two winapi archives; the others require
+upstream/embedded-source examination. This is not a legal determination.
 The JSON inventory lists exact names, versions, checksums and paths.
+
+```sh
+scripts/package-third-party-notices.py
+(cd target/release-bundles && sha256sum -c third-party-notices.tar.gz.sha256)
+```
+
+The strict notice packager re-verifies 407 exact archive checksums and
+copies actual recognized regular-file license/notice members, including
+declared license-file and LICENSES directory entries, into a deterministic
+tar.gz without extracting arbitrary crate contents. Includes exact
+inventory and REVIEW-REQUIRED.json. The 2026-12-04 bundle contains 739
+notice files (3,549,851 bytes), with 11 unresolved archives; checksum
+verified. It includes target-specific and development dependencies
+rather than claiming all are distributed runtime code. Review artifact
+only; LEGAL_CLEARANCE=NOT_ASSERTED.
 
 Remaining: independent license/notice and chosen-expression review,
 upstream publisher/signature provenance, yanked/maintenance warnings,

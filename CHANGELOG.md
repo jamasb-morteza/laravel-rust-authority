@@ -2,6 +2,14 @@
 
 ## Unreleased — 0.1.0
 
+- Protected exact-role administrative capability provisioning using
+  independent durable approvals and shared native RBAC eligibility/executor.
+- Offline independent recovery data/sequence checkpoint and real
+  pg_dump/pg_restore security-state regression, including same-revision
+  read approval rollback detection.
+- Exact dependency third-party notice review bundle; no legal or
+  independent security clearance asserted.
+
 - Durable exact-command diagnostic approval consumption linked to
   operator audit without a revision bump, and protected role-definition
   administration using shared RBAC graph executors.

@@ -94,8 +94,9 @@ the approved mutation. The exact ticket, audit attribution, graph/fact
 updates and revision roll back together on any failure. A new role's
 type eligibility is immutable; no rename/retype or permission mutation
 is added here. Use existing guarded fact/assignment services for permissions
-and memberships. Issuing/revoking administrative capabilities themselves
-remains trusted bootstrap/maintenance rather than a request-facing API.
+and memberships. Protected exact-role administrative capability provisioning is available
+through CapabilityAdministration; see CAPABILITY-ADMINISTRATION.md.
+Raw bootstrap remains trusted maintenance only.
 
 ## Validation
 

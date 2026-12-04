@@ -393,3 +393,11 @@ broader custom scope/provider adapters, optimized and multi-host stress,
 independent security review and registry packaging remain open.
 Before the first release initial schemas/API can change; there is no
 parallel schema or compatibility-only engine.
+
+
+### Production operations
+
+- [Protected administrative capability provisioning](docs/CAPABILITY-ADMINISTRATION.md)
+- [Backup/restore admission gate](docs/RECOVERY.md)
+- [Dependency/third-party notice review](docs/DEPENDENCY-INVENTORY.md)
+- [Release gates](docs/RELEASE-GATES.md) — automated checks do not replace independent review.

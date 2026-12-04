@@ -107,8 +107,9 @@ https://rustsec.org/.
 
 Do not label the package production-ready simply because the automated
 script passes. Durable diagnostic reads and protected role definitions are implemented.
-Open administrative capability provisioning, retention and broader
-authorization scope work remains in ROADMAP.
+Protected administrative capability provisioning and a logical backup/
+restore checkpoint fixture are implemented. Host admission, retention
+and broader authorization scope work remain in ROADMAP.
 
 
 ## Source packaging
@@ -150,3 +151,24 @@ exceeded a 300-second timeout (exit 124), before benchmark execution.
 Temporary build artifacts were removed. The optimized benchmark remains
 unmeasured; execute on a suitably provisioned dedicated runner. A real
 multi-host topology and independent security/legal review remain open.
+
+
+## Production release gate evidence
+
+See CAPABILITY-ADMINISTRATION.md and RECOVERY.md. Guarded provisioning
+and native pg_dump/pg_restore fixtures are part of validate-release.sh
+and CI. Independent off-DB exact data/sequence checkpoint rejects stale
+snapshots even when read-ticket consumption did not change revision.
+Logical local recovery does not prove physical/PITR or multi-host
+promotion/failover fencing; production admission is host-owned.
+
+The strict third-party notice artifact contains 739 actual files from
+407 verified locked archives, 11 unresolved notice-member reviews and
+a SHA-256 checksum. See DEPENDENCY-INVENTORY.md. No legal sign-off,
+upstream publisher attestation or external security review.
+
+
+The second optimized build attempt (four jobs, 600-second wall-clock
+budget) timed out compiling the PostgreSQL integration test before
+measurement; temporary build artifacts removed. Execute the optimized
+workload on a dedicated runner. Production decision remains NO-GO.

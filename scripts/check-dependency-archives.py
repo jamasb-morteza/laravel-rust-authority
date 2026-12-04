@@ -64,9 +64,12 @@ def main():
                         raise ValueError("manifest identity mismatch")
                     license_id = pkg.get("license")
                     license_file = pkg.get("license-file")
+                    # REUSE-style LICENSES/MIT.txt and similar directories
+                    # are legal notices even though the basename is not LICENSE.
                     notice_names = sorted(m.name.removeprefix(prefix) for m in tar
                                           if m.isfile() and m.name.startswith(prefix)
-                                          and Path(m.name).name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")))
+                                          and (Path(m.name).name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT"))
+                                               or any(part.upper() in ("LICENSES", "LICENCES") for part in Path(m.name.removeprefix(prefix)).parts[:-1])))
                     if not license_id and not license_file:
                         raise ValueError("missing declared license")
                     if license_file:

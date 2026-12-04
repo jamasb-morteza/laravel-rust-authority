@@ -422,19 +422,16 @@ impl<R: Resource> RbacStore<R> {
         role: RoleId,
         mode: RoleAdminMode,
     ) -> laravel::Result<()> {
-        let key = boundary.key();
-        let principal_type = actor.entity_type();
-        let principal_key = actor.id().key();
-        let role_id = role.get();
-        let mode = mode.code();
-        self.authority.revisions().mutate_recorded(boundary, crate::audit::AuditMeta::maintenance("role_administration_granted"), async |tx| {
-            require_identity(tx,boundary,actor,Eligibility::Actor).await?;
-            require_role(tx,&key,role).await?;
-            db::query!(tx,"INSERT INTO authority_role_administrators (boundary_key,principal_type,principal_key,role_id,mode)
-                VALUES ({key},{principal_type},{principal_key},{role_id},{mode})
-                ON CONFLICT (boundary_key,principal_type,principal_key,role_id) DO UPDATE SET mode=EXCLUDED.mode").insert().await?;
-            Ok(())
-        }).await
+        self.authority
+            .revisions()
+            .mutate_recorded(
+                boundary,
+                crate::audit::AuditMeta::maintenance("role_administration_granted"),
+                async |tx| {
+                    change_role_administration_on(tx, boundary, actor, role, Some(mode)).await
+                },
+            )
+            .await
     }
 
     /// Trusted maintenance only. Revocation and revision commit together.
@@ -444,28 +441,12 @@ impl<R: Resource> RbacStore<R> {
         actor: EntityIdentity,
         role: RoleId,
     ) -> laravel::Result<()> {
-        let key = boundary.key();
-        let principal_type = actor.entity_type();
-        let principal_key = actor.id().key();
-        let role_id = role.get();
         self.authority
             .revisions()
             .mutate_recorded(
                 boundary,
                 crate::audit::AuditMeta::maintenance("role_administration_revoked"),
-                async |tx| {
-                    require_identity(tx, boundary, actor, Eligibility::Actor).await?;
-                    require_role(tx, &key, role).await?;
-                    db::query!(
-                        tx,
-                        "DELETE FROM authority_role_administrators
-                WHERE boundary_key={key} AND principal_type={principal_type}
-                  AND principal_key={principal_key} AND role_id={role_id}"
-                    )
-                    .statement()
-                    .await?;
-                    Ok(())
-                },
+                async |tx| change_role_administration_on(tx, boundary, actor, role, None).await,
             )
             .await
     }
@@ -1042,5 +1023,31 @@ pub(crate) async fn remove_exclusion_on(
     )
     .statement()
     .await?;
+    Ok(())
+}
+
+// One shared native executor for trusted bootstrap and protected provisioning.
+pub(crate) async fn change_role_administration_on(
+    tx: &mut AnyTransaction<'_>,
+    boundary: AuthorizationBoundary,
+    actor: EntityIdentity,
+    role: RoleId,
+    mode: Option<RoleAdminMode>,
+) -> laravel::Result<()> {
+    require_identity(tx, boundary, actor, Eligibility::Actor).await?;
+    let key = boundary.key();
+    require_role(tx, &key, role).await?;
+    let principal_type = actor.entity_type();
+    let principal_key = actor.id().key();
+    let role_id = role.get();
+    if let Some(mode) = mode {
+        let mode = mode.code();
+        db::query!(tx,"INSERT INTO authority_role_administrators (boundary_key,principal_type,principal_key,role_id,mode)
+            VALUES ({key},{principal_type},{principal_key},{role_id},{mode})
+            ON CONFLICT (boundary_key,principal_type,principal_key,role_id) DO UPDATE SET mode=EXCLUDED.mode").insert().await?;
+    } else {
+        db::query!(tx,"DELETE FROM authority_role_administrators WHERE boundary_key={key} AND principal_type={principal_type}
+            AND principal_key={principal_key} AND role_id={role_id}").statement().await?;
+    }
     Ok(())
 }

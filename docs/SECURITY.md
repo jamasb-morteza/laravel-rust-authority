@@ -276,3 +276,11 @@ remain trusted. Durable diagnostic-read approvals and protected role definitions
 are available through configured guarded services; see FINAL-WORKFLOWS.md.
 Host evidence remains mandatory. Independent security review remains a
 release gate.
+
+
+Protected administrative capability provisioning uses separate row
+policies and durable approval for exact role mode grant/revoke.
+The package cannot detect arbitrary database rollback from its restored
+state alone. Keep traffic fenced during recovery, compare an independent
+latest-known-good checkpoint and reconcile host/WAL/authorization facts
+and external effects before promotion; see RECOVERY.md.

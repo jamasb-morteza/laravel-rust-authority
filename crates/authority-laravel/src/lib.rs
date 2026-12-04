@@ -14,6 +14,7 @@ mod administration;
 mod approval;
 mod audit;
 mod authorized;
+mod capability_administration;
 mod console;
 mod consumer;
 mod crud;
@@ -48,6 +49,7 @@ pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, R
 pub use approval::{ApprovalPolicy, ApprovalRecord, ApprovalTicket, ApprovalUse};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
 pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
+pub use capability_administration::{CapabilityAction, CapabilityAdministration, CapabilityChange};
 pub use consumer::{Delivery, RevisionConsumer, RevisionConsumerStatus};
 pub use crud::{CreatePolicy, DeletePolicy};
 pub use duties::{DutyAction, DutyStore};

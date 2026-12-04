@@ -22,6 +22,8 @@ pub use authority_laravel::{
     OperationMetrics, RevisionConsumerStatus, RevisionWorkerMetrics, RevisionWorkers,
 };
 #[cfg(feature = "laravel")]
+pub use authority_laravel::{CapabilityAction, CapabilityAdministration, CapabilityChange};
+#[cfg(feature = "laravel")]
 pub use authority_laravel::{
     GuardedOperator, OperatorAction, OperatorAuditEvent, OperatorImpact, OperatorReport,
     OperatorRequest,
