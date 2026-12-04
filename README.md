@@ -402,3 +402,4 @@ parallel schema or compatibility-only engine.
 - [Dependency/third-party notice review](docs/DEPENDENCY-INVENTORY.md)
 - [Release gates](docs/RELEASE-GATES.md) — automated checks do not replace independent review.
 - [Qualification matrix and physical recovery](docs/QUALIFICATION.md)
+- [0.1.0 feature freeze and sign-off record](docs/RELEASE-CANDIDATE.md)

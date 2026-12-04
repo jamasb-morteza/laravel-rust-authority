@@ -29,8 +29,8 @@ AUTHORITY_FUZZ_CASES to select the deterministic campaign length (default
 
 For larger optimized build measurements, explicitly select
 AUTHORITY_BENCH_PROFILE=release scripts/bench-distributed.py. The release
-profile may consume substantially more disk/build resources. The current
-recorded baseline uses the test profile; no production SLO is asserted.
+profile may consume substantially more disk/build resources. Both test-profile and optimized local baselines are recorded; no
+production SLO is asserted.
 
 ## Gate matrix
 
@@ -43,7 +43,7 @@ recorded baseline uses the test profile; no production SLO is asserted.
 | L05 compile-fail | Rustdoc compile failures for typed fields, model/resource IDs, permits and derive | Extend with new public proof types |
 | L06 fuzz | Deterministic mutation campaign plus real LLVM libFuzzer coverage-guided parser/schema/compiler testing | Longer/multi-target campaigns, sanitizers and corpus minimization |
 | L07 stress | Bounded local mixed concurrent workload, revocation, contention, pool/Redis/PG outages | Extended soak, graph/tenant scale, multi-host and restore fencing |
-| L08 benchmark | Repeated test-profile baseline | Optimized representative workloads, independent trials and SLOs |
+| L08 benchmark | Repeated test-profile and dedicated optimized local baseline | Representative workloads, independent trials and SLOs |
 | L09 dependency | Public registry source/checksum inventory, OSV matching of three lockfiles; all 407 archive checksums and license metadata/notice paths | Full license/notice review, provenance, all platform/feature graph and fresh advisory scan at release |
 | L10 security | Internal threat-model/readiness review and negative regressions | Independent external reviewer and disposition of findings |
 | L11 docs | Current API, threat model, validation and known limitations documented | Independent review of operator/host integration docs |
@@ -62,7 +62,7 @@ Valkey 9.2.1. The integrated script completed with
 AUTOMATED_PRE_RELEASE_CHECKS=PASS. The expanded mutation campaign ran
 250000 cases; the dedicated upgrade/generated SQL/operator/metrics/worker
 fixtures and five reference scenarios passed. The two bounded distributed
-stress runs passed, including service outage and recovery. Both lockfiles
+stress runs passed, including service outage and recovery. All three lockfiles
 matched zero advisory records in the live OSV response. Evidence and
 benchmark conditions are recorded in the internal review and
 DISTRIBUTED-BENCHMARK.md. This is not a hosted CI status.
@@ -148,8 +148,8 @@ Guarded durable read/role definition checks include a cross-process
 single-use assertion against an isolated writer. The release-profile
 attempt used two Cargo jobs and a disposable build directory; compilation
 exceeded a 300-second timeout (exit 124), before benchmark execution.
-Temporary build artifacts were removed. The optimized benchmark remains
-unmeasured; execute on a suitably provisioned dedicated runner. A real
+Temporary build artifacts were removed. At that point the optimized benchmark remained
+unmeasured; the subsequent dedicated target completed (see below). A real
 multi-host topology and independent security/legal review remain open.
 
 
@@ -198,3 +198,13 @@ run passed including logical and physical recovery, all five
 reference apps, 100000 libFuzzer executions and exact OSV/archive
 checks (407 versions, zero advisory matches). Publication remains
 NO-GO pending manual release gates.
+
+
+## Feature freeze and sign-off
+
+The qualification baseline is frozen for 0.1.0. See
+[RELEASE-CANDIDATE.md](RELEASE-CANDIDATE.md) for exact evidence,
+scope, outstanding gates, independent review handoff and sign-off
+roles. Only release-blocking fixes, CI/test and documentation changes
+are in scope. Revalidate affected evidence on the final candidate.
+Production and registry publication remain NO-GO.

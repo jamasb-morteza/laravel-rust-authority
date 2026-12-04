@@ -769,3 +769,12 @@ dynamic schemas and bounded delegation with attenuation and revocation.
   qualification is independent external review, version matrix,
   representative long-soak and actual multi-host fencing, legal and
   release-owner approval.
+
+
+## 0.1.0 feature freeze
+
+Feature freeze begins at the qualified baseline 773703c. No new
+product capabilities, migrations, runtime dependencies or API changes
+until release qualification. Only blocker fixes, CI/test and
+documentation changes are in scope. See RELEASE-CANDIDATE.md for
+open sign-off gates. Production and registry publication remain NO-GO.
