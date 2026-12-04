@@ -706,6 +706,89 @@ impl<R: Resource> DynamicPolicy<R> {
         self.inner.query(context).await
     }
 
+    /// Trusted current-object diagnostics, never expose raw values or
+    /// details about another logical object or boundary.
+    pub async fn inspect_many(
+        &self,
+        context: &AuthorizationContext,
+        ids: &[ResourceId<R>],
+    ) -> laravel::Result<Vec<crate::InspectionRow<R::Id>>>
+    where
+        R::Id: db::Decode,
+    {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
+        crate::inspector::inspect(
+            &self.inner,
+            context,
+            ids,
+            None,
+            Some((self.discriminator, &self.object)),
+        )
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| crate::InspectionRow {
+                    id: r.id,
+                    report: r.current,
+                })
+                .collect()
+        })
+    }
+
+    /// Simulate proposed rules for this one logical ability against
+    /// current facts. The selected permission mapping must not change.
+    /// This is not a preview of reset/retention publication.
+    pub async fn simulate_manifest(
+        &self,
+        context: &AuthorizationContext,
+        ids: &[ResourceId<R>],
+        source: &str,
+    ) -> laravel::Result<crate::PolicyImpact<R::Id>>
+    where
+        R: DynamicResource,
+        R::Id: db::Decode,
+    {
+        if context.boundary() != self.boundary {
+            return Err(abort_with(403, "Dynamic policy boundary mismatch"));
+        }
+        let manifest =
+            DynamicManifest::parse(source).map_err(|e| abort_with(422, e.to_string()))?;
+        if manifest.object_key() != self.object || manifest.discriminator() != self.discriminator {
+            return Err(abort_with(422, "Candidate object mismatch"));
+        }
+        let spec = manifest
+            .permissions()
+            .iter()
+            .find(|p| p.ability == self.logical_ability);
+        if spec.map(|p| (p.relationships, p.grants))
+            != self.permission.map(|p| (p.relationships, p.grants))
+        {
+            return Err(abort_with(422, "Candidate changes permission mapping"));
+        }
+        let registry = self.inner.authority().registry();
+        manifest
+            .schema::<R>(self.version(), registry)
+            .map_err(|e| abort_with(422, e.to_string()))?;
+        let (ability, rules) = manifest
+            .compile::<R>(self.version(), registry, &self.logical_ability)
+            .map_err(|e| abort_with(422, e.to_string()))?;
+        if ability != self.inner.ability() {
+            return Err(abort_with(422, "Candidate changes ability slot"));
+        }
+        let candidate = self.inner.bind_candidate(context, rules)?;
+        let rows = crate::inspector::inspect(
+            &self.inner,
+            context,
+            ids,
+            Some(&candidate),
+            Some((self.discriminator, &self.object)),
+        )
+        .await?;
+        Ok(crate::inspector::summarize(rows))
+    }
+
     /// Search uses logical field names from the current published manifest.
     pub async fn search(
         &self,

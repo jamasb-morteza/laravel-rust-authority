@@ -295,6 +295,7 @@ pub struct Plan<R: Resource> {
     context: AuthorizationContext,
     predicate: Predicate,
     requires_permission_state: bool,
+    mapped_permission: Option<PermissionCheck>,
     required: BTreeMap<&'static str, Kind>,
     required_shapes: Vec<Predicate>,
     boundary: Predicate,
@@ -304,6 +305,16 @@ pub struct Plan<R: Resource> {
     constraints: Predicate,
     _resource: PhantomData<R>,
 }
+/// Diagnostic components of the same normalized authorization plan.
+/// These are not independently executable authorization decisions.
+pub struct PlanDiagnostics<'a> {
+    pub valid_attributes: Predicate,
+    pub allow: &'a Predicate,
+    pub deny: &'a Predicate,
+    pub constraints: &'a Predicate,
+    pub mapped_permission: Option<&'a PermissionCheck>,
+}
+
 pub type Row = BTreeMap<&'static str, Value>;
 
 struct BindContext {
@@ -342,6 +353,24 @@ impl<R: Resource> Plan<R> {
         ]);
         self.predicate = normalize_group(clauses, true);
     }
+    /// Inspect the components used to build the final predicate. Required
+    /// attributes remain mandatory even when boolean folding removes a rule.
+    pub fn diagnostics(&self) -> PlanDiagnostics<'_> {
+        let mut clauses: Vec<_> = self
+            .required
+            .iter()
+            .map(|(name, kind)| Predicate::Required(name, *kind))
+            .collect();
+        clauses.extend(self.required_shapes.clone());
+        PlanDiagnostics {
+            valid_attributes: normalize_group(clauses, true),
+            allow: &self.allow,
+            deny: &self.deny,
+            constraints: &self.constraints,
+            mapped_permission: self.mapped_permission.as_ref(),
+        }
+    }
+
     pub fn check(&self, row: &Row) -> Decision {
         self.explain(row).decision
     }
@@ -828,6 +857,7 @@ impl<R: Resource> ValidatedPolicy<R> {
                 resource_id_kind: R::Id::KIND,
                 effect,
             };
+            plan.mapped_permission = Some(scope(PermissionEffect::Allow));
             plan.allow = normalize_group(
                 vec![
                     plan.allow,
@@ -915,6 +945,7 @@ fn bind_rules<R: Resource>(
     let mut plan = Plan {
         context: context.context,
         predicate: Predicate::Constant(false),
+        mapped_permission: None,
         requires_permission_state: rules
             .iter()
             .any(|r| r.ability == ability && relationship_sensitive(&r.when)),

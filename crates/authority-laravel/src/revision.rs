@@ -397,6 +397,26 @@ impl<R: Resource> VersionedPolicy<R> {
         .map_err(|_| abort_with(403, "Invalid authorization boundary or policy"))
     }
 
+    /// Candidate is bound using exactly the existing ability/catalog and
+    /// trusted schema; no publication or executable policy is returned.
+    pub(crate) fn bind_candidate(
+        &self,
+        context: &AuthorizationContext,
+        rules: Vec<Rule<R>>,
+    ) -> laravel::Result<Plan<R>> {
+        self.authority.validate_context(context)?;
+        let policy =
+            ValidatedPolicy::new(rules).map_err(|_| abort_with(422, "Invalid candidate policy"))?;
+        policy
+            .validate_relationship_targets(self.authority.registry())
+            .map_err(|_| abort_with(422, "Invalid candidate target mapping"))?;
+        match &self.permissions {
+            Some(catalog) => policy.bind_with_permissions(context, self.ability, catalog),
+            None => policy.bind_authorization(context, self.ability),
+        }
+        .map_err(|_| abort_with(422, "Invalid candidate policy binding"))
+    }
+
     pub(crate) fn fence(
         &self,
         connection: &db::AnyConnection,

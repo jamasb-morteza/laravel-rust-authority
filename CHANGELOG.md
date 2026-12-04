@@ -103,3 +103,9 @@
   batch, count, ReBAC/GBAC, cache load, pool exhaustion, concurrent
   revocation, durable consumers and real service restart validation.
 - Recorded local throughput, latency and sampled process resources.
+
+
+- Authoritative bounded row inspection, denial explanations and native
+  direct/RBAC/ReBAC/GBAC evidence; local Allow/Deny conflict detection.
+- Same-statement static/dynamic rule simulation and sampled policy
+  impact reports without publication or mutation capability.

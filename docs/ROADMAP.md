@@ -35,7 +35,7 @@ release; never reset a host database automatically.
 | F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/update proofs, anchored creation, terminal deletion and atomic bounded update/delete, revision-fenced exact-manifest dynamic permission retention, guarded dynamic fact changes and field-aware static/dynamic query operations | Arbitrary dynamic storage, reviewed changed-manifest permission remapping, guarded dynamic publication, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, dynamic CRUD, bulk create/target assignment, create/delete-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache with local single-flight, full actor/principal identity key, current writer revision fences, optional digest-verified shared manifest source cache and native atomic fill locks, durable leased revision consumers, cross-process revocation/recovery | Request memo, distributed compiled artifact cache, stronger coalescing, automatic workers/metrics, multi-host failover and larger optimized-build benchmarks |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
-| I | Internal explanation, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Inspector/simulation, impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
+| I | Core and authoritative row explanation, bounded effective permission inspector with native permission-path evidence, static/dynamic same-fact simulation and sampled impact, monotonic policy version, durable administrative audit, replayable native revision event relay and leased durable consumer checkpoints | Guarded/audited operator workflow, full fact/field provenance, whole-release/fact impact, denial audit/retention, automatic queues/scheduler, metrics/UI |
 | J | No RLS claim | All RLS gates |
 | K | Independent Cargo consumer smoke; PostgreSQL sample native policy | Full reference apps (basic SaaS, RoxiFile, RoxiRM, distributed) |
 | L | Unit, compile-fail, real PG/Redis-compatible integration, strict lint, consumer smoke, bounded correctness-checked stress/fault and performance baseline | Property/fuzz, larger release-profile workloads, soak/multi-host failover, independent review, package/release |
@@ -484,3 +484,26 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: operational inspector, explanations, diagnostics and
   policy impact/simulation (AUTH-I01/I02/I03/I05), then remaining
   security, performance and release gates.
+
+
+## Authoritative inspector and rule simulation (2026-12-04)
+
+- AUTH-I01/I02/H06: trusted inspect_many for exact typed resource IDs,
+  bounded to 128 distinct IDs, native writer snapshot, current release/
+  revision, actor/retirement/tenant and dynamic object fences. Same
+  final SQL predicate and component flags as normal authorization.
+- Native mapped permission-path evidence for direct Allow/Deny, role
+  inheritance, relationship closure and live object grants, including
+  catalog absence vs explicit Deny. Effective decision remains
+  authoritative; overlap conflict is local, not a global solver.
+- AUTH-I03/I05: validated proposed static rules and candidate dynamic
+  manifest row rules for the same logical object/ability and unchanged
+  selected permission mapping. Current/proposed reports in one
+  statement, exact per-ID impact and aggregate counts. No writes,
+  publication, grant reissue or mutation capability.
+- See AUTHORIZATION-INSPECTOR.md and ADR 0026. Trusted host must
+  authorize and audit inspection separately. Guarded operator
+  workflow, full field/fact provenance, fact migration/whole-release
+  impact, CLI/UI, historical and multi-context simulation remain open.
+- Next: PostgreSQL RLS feasibility and transaction/pool isolation
+  (AUTH-J01/J02/J03/J04/J05), then remaining security and release gates.

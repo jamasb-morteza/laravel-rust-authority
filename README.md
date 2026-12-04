@@ -297,6 +297,17 @@ latency and sampled CPU/RSS. See
 [DISTRIBUTED-BENCHMARK.md](docs/DISTRIBUTED-BENCHMARK.md) for the recorded
 baseline, fixture and limitations.
 
+## Authorization inspector and policy simulation
+
+Trusted operator APIs inspect_many, simulate and dynamic
+simulate_manifest report actual row decisions, native permission-path
+evidence, denial reason, revision and sampled current/proposed impact.
+Both policies are evaluated on the same writer statement and facts.
+No policy publication or authorization capability is returned.
+Host must separately authorize and audit inspection; never expose
+reports as public denials. See
+[AUTHORIZATION-INSPECTOR.md](docs/AUTHORIZATION-INSPECTOR.md).
+
 ## Verification
 
 ~~~sh

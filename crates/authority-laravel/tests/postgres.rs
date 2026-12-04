@@ -794,6 +794,22 @@ async fn uuid_equivalence() -> laravel::Result<()> {
             expected.contains(&id)
         );
     }
+    // UUID-native inspector agrees with independently computed core
+    // decisions, preserving request order and hiding other boundaries.
+    for group in (1..=idx)
+        .map(|i| ResourceId::new(Uuid::from_u128(i)))
+        .collect::<Vec<_>>()
+        .chunks(128)
+    {
+        let reports = policy.inspect_many(&context, group).await?;
+        for (id, row) in group.iter().zip(reports) {
+            assert_eq!(row.id, id.value());
+            assert_eq!(
+                row.report.is_some_and(|r| r.explanation.decision.allowed()),
+                expected.contains(&id.value())
+            );
+        }
+    }
     let first = scope.ids_after(None, 2).await?;
     assert_eq!(first, expected[..2]);
     assert_eq!(
@@ -1523,10 +1539,25 @@ async fn grant_equivalence() -> laravel::Result<()> {
         policy.query(&ctx).await?.ids_after(None, 100).await?,
         vec![9]
     );
+    let report = policy.inspect_many(&ctx, &[file(9)]).await?;
+    assert_eq!(
+        report[0].report.as_ref().unwrap().explanation.decision,
+        Decision::Allowed
+    );
     let denied = store
         .issue(tenant, file(9), Ability::View, user, GrantTerms::deny())
         .await?;
     assert_eq!(policy.query(&ctx).await?.count().await?, 0);
+    let report = policy.inspect_many(&ctx, &[file(9)]).await?;
+    let report = report[0].report.as_ref().unwrap();
+    assert_eq!(report.explanation.reason, Reason::ExplicitDeny);
+    assert!(report.conflict());
+    let paths = report.permission_paths.as_ref().unwrap();
+    assert!(paths.catalog_present && paths.grant_allow && paths.grant_deny);
+    assert!(
+        !paths.direct_allow && !paths.direct_deny && !paths.role_allow && !paths.relationship_allow
+    );
+
     assert!(store.revoke(other, denied).await.is_err());
     store.revoke(tenant, denied).await?;
     assert!(store.revoke(tenant, denied).await.is_err());
@@ -1799,6 +1830,14 @@ async fn rebac_equivalence() -> laravel::Result<()> {
     assert_eq!(old.ids_after(None, 100).await?, vec![1, 9]);
     assert!(old.contains(ResourceId::new(9)).await?);
     assert_eq!(old.count().await?, 2);
+    let inspected = policy
+        .inspect_many(&ctx, &[ResourceId::new(1), ResourceId::new(9)])
+        .await?;
+    for row in inspected {
+        let report = row.report.unwrap();
+        assert!(report.explanation.decision.allowed());
+        assert!(report.permission_paths.unwrap().relationship_allow);
+    }
     // Repeat grant is idempotent in the graph.
     store.grant(tenant, viewer, "viewer", file(9)).await?;
     assert_eq!(old.count().await?, 0);
@@ -2079,6 +2118,16 @@ async fn rbac_equivalence() -> laravel::Result<()> {
     assert!(scope.contains(ResourceId::new(9)).await?);
     assert!(!scope.contains(ResourceId::new(3)).await?);
     assert!(!scope.contains(ResourceId::new(2)).await?);
+    let inspected = policy.inspect_many(&context, &[ResourceId::new(9)]).await?;
+    let paths = inspected[0]
+        .report
+        .as_ref()
+        .unwrap()
+        .permission_paths
+        .as_ref()
+        .unwrap();
+    assert!(paths.role_allow);
+    assert!(!paths.direct_allow);
     let stale = policy.query(&context).await?;
 
     store
@@ -2089,6 +2138,12 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         )
         .await?;
     assert_eq!(policy.query(&context).await?.count().await?, 0);
+    let inspected = policy.inspect_many(&context, &[ResourceId::new(9)]).await?;
+    let report = inspected[0].report.as_ref().unwrap();
+    assert!(report.conflict());
+    assert!(report.permission_paths.as_ref().unwrap().direct_deny);
+    assert_eq!(report.explanation.reason, Reason::ExplicitDeny);
+
     assert_eq!(
         stale.count().await?,
         0,
@@ -2462,6 +2517,128 @@ impl authority_laravel::AbilityMarker<File> for ViewFile {
 }
 impl authority_laravel::AbilityMarker<File> for UpdateFile {
     const ABILITY: Ability = Ability::Update;
+}
+
+// Inspection and simulation must match the actual authoritative SQL
+// decision, including three-valued NULL handling and live permission facts.
+async fn inspector_equivalence() -> laravel::Result<()> {
+    use authority_laravel::ImpactKind;
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let policy = authority.policy::<File>(2, Ability::View, rules(), 8)?;
+    let ids = [1, 2, 3, 4, 5, 6, 7, 8, 99999].map(ResourceId::new);
+    let reports = policy.inspect_many(&ctx, &ids).await?;
+    assert_eq!(reports.len(), ids.len());
+    for item in &reports {
+        let actual = policy
+            .query(&ctx)
+            .await?
+            .contains(ResourceId::new(item.id))
+            .await?;
+        assert_eq!(
+            item.report
+                .as_ref()
+                .is_some_and(|r| r.explanation.decision.allowed()),
+            actual
+        );
+    }
+    let find = |id| {
+        reports
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap()
+            .report
+            .as_ref()
+    };
+    assert!(find(2).is_none());
+    assert!(find(6).is_none());
+    assert!(find(99999).is_none());
+    assert_eq!(find(3).unwrap().explanation.reason, Reason::ExplicitDeny);
+    assert!(find(3).unwrap().conflict());
+    assert_eq!(
+        find(5).unwrap().explanation.reason,
+        Reason::MissingOrInvalidAttribute
+    );
+    assert_eq!(
+        find(7).unwrap().explanation.reason,
+        Reason::MissingOrInvalidAttribute
+    );
+    assert_eq!(
+        find(4).unwrap().explanation.reason,
+        Reason::NoApplicableAllow
+    );
+    assert_eq!(find(8).unwrap().explanation.decision, Decision::Allowed);
+    let candidate = vec![
+        Rule::allow(Ability::View, TypedExpr::always()),
+        Rule::deny(
+            Ability::View,
+            TypedField::<File, bool>::new("locked").eq(true),
+        ),
+        Rule::require(Ability::View, TypedField::<File, i64>::new("id").ne(8)),
+    ];
+    let impact = policy.simulate(&ctx, &ids, candidate).await?;
+    let change = |id| impact.rows.iter().find(|r| r.id == id).unwrap().change;
+    assert_eq!(change(1), ImpactKind::NewlyAllowed);
+    assert_eq!(change(8), ImpactKind::NewlyDenied);
+    assert_eq!(change(2), ImpactKind::Unavailable);
+    assert_eq!(impact.newly_allowed, 3);
+    assert_eq!(impact.newly_denied, 1);
+    assert_eq!(impact.unavailable, 3);
+    assert_eq!(
+        impact
+            .rows
+            .iter()
+            .find(|r| r.id == 8)
+            .unwrap()
+            .proposed
+            .as_ref()
+            .unwrap()
+            .explanation
+            .reason,
+        Reason::RequiredConstraint
+    );
+    // Simulating a candidate must not publish, write facts or return a
+    // usable authorization scope. The original policy stays authoritative.
+    assert_eq!(
+        policy.query(&ctx).await?.ids_after(None, 100).await?,
+        vec![8]
+    );
+    assert!(
+        policy
+            .inspect_many(&ctx, &[ResourceId::new(8); 2])
+            .await
+            .is_err()
+    );
+    assert!(policy.inspect_many(&ctx, &[]).await.is_err());
+    let oversized = (1..=129).map(ResourceId::new).collect::<Vec<_>>();
+    assert!(policy.inspect_many(&ctx, &oversized).await.is_err());
+    let stale = authority.policy::<File>(1, Ability::View, rules(), 8)?;
+    assert!(
+        stale.inspect_many(&ctx, &[ResourceId::new(8)]).await?[0]
+            .report
+            .is_none()
+    );
+    // Missing provisioned catalog is not an explicit administrative Deny.
+    let unprovisioned = authority.policy_with_permissions(
+        2,
+        Ability::View,
+        vec![Rule::allow(Ability::View, TypedExpr::always())],
+        PermissionCatalog::<File>::new(vec![Permission::new(Ability::View, "inspector.missing")])
+            .unwrap(),
+        4,
+    )?;
+    let report = unprovisioned
+        .inspect_many(&ctx, &[ResourceId::new(8)])
+        .await?;
+    let report = report[0].report.as_ref().unwrap();
+    assert_eq!(
+        report.explanation.reason,
+        Reason::ExternalAuthorizationRequired
+    );
+    assert!(!report.conflict());
+    assert!(!report.permission_paths.as_ref().unwrap().catalog_present);
+    Ok(())
 }
 
 async fn proof_equivalence() -> laravel::Result<()> {
@@ -6288,6 +6465,68 @@ async fn dynamic_field_equivalence() -> laravel::Result<()> {
         .await?;
     edit.change_direct_permission(ctx.actor(), Some(PermissionEffect::Allow))
         .await?;
+    let diagnostics = read
+        .inspect_many(&ctx, &[ResourceId::new(1), ResourceId::new(3)])
+        .await?;
+    assert!(
+        diagnostics[0]
+            .report
+            .as_ref()
+            .unwrap()
+            .explanation
+            .decision
+            .allowed()
+    );
+    assert!(diagnostics[1].report.is_none());
+    assert!(
+        read.inspect_many(&foreign, &[ResourceId::new(1)])
+            .await
+            .is_err()
+    );
+    let candidate = format!("{source} deny read when total >= 400;");
+    let impact = read
+        .simulate_manifest(
+            &ctx,
+            &[
+                ResourceId::new(1),
+                ResourceId::new(3),
+                ResourceId::new(4),
+                ResourceId::new(5),
+            ],
+            &candidate,
+        )
+        .await?;
+    assert_eq!(impact.newly_denied, 2);
+    assert_eq!(impact.unchanged_allowed, 1);
+    assert_eq!(impact.unavailable, 1);
+    assert_eq!(impact.proposed_conflicts, 2);
+    assert!(
+        read.simulate_manifest(
+            &ctx,
+            &[ResourceId::new(1)],
+            &source.replace("permission read;", "")
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        read.simulate_manifest(
+            &ctx,
+            &[ResourceId::new(1)],
+            &source.replace("object invoices", "object tickets")
+        )
+        .await
+        .is_err()
+    );
+    assert!(read.query(&ctx).await?.contains(ResourceId::new(5)).await?);
+    let paths = diagnostics[0]
+        .report
+        .as_ref()
+        .unwrap()
+        .permission_paths
+        .as_ref()
+        .unwrap();
+    assert!(paths.catalog_present && paths.direct_allow);
     use authority_laravel::{SearchFilter, SearchRequest, SearchSort, SortDirection};
     let hidden = SearchRequest {
         filters: vec![SearchFilter::Contains {
@@ -6539,6 +6778,12 @@ async fn dynamic_field_equivalence() -> laravel::Result<()> {
         .publish_reset_permissions(b, 2, 3, &[registry.prepare::<CustomObject>(source)?])
         .await?;
     assert_eq!(stale_search.count().await?, 0);
+    assert!(
+        read.inspect_many(&ctx, &[ResourceId::new(1)]).await?[0]
+            .report
+            .is_none()
+    );
+
     assert_eq!(stale_search.integer_summary("total").await?.sum, None);
     assert!(stale_search.ids_page(0, 10).await?.is_empty());
     assert!(read.search(&ctx, &SearchRequest::default()).await.is_err());
@@ -7659,6 +7904,18 @@ async fn identity_lifecycle_equivalence() -> laravel::Result<()> {
     assert_eq!(expiring.count().await?, 0);
     assert_eq!(policy.query(&expired).await?.count().await?, 0);
     assert!(
+        policy.inspect_many(&expired, &[ResourceId::new(8)]).await?[0]
+            .report
+            .is_none()
+    );
+    assert!(
+        policy
+            .inspect_many(&unverified, &[ResourceId::new(8)])
+            .await
+            .is_err()
+    );
+
+    assert!(
         policy
             .query(&ctx)
             .await?
@@ -7961,6 +8218,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(fresh.count().await?, 0);
         let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
+        Box::pin(inspector_equivalence()).await?;
         Box::pin(proof_equivalence()).await?;
         Box::pin(mutation_and_scope_equivalence()).await?;
         Box::pin(workflow_transition_equivalence()).await?;

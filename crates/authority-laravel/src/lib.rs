@@ -21,6 +21,7 @@ mod dynamic;
 mod fact_administration;
 mod fields;
 mod grants;
+mod inspector;
 mod lifecycle;
 #[cfg(feature = "distributed-cache")]
 mod manifest_cache;
@@ -45,6 +46,9 @@ pub use fields::{
     FieldProjection, FieldReadPolicy, FieldRule, FieldVisibility, ProjectedRow, ReadableAttribute,
 };
 pub use grants::{DelegationDepth, DelegationRequest, GrantId, GrantStore, GrantTerms};
+pub use inspector::{
+    DecisionReport, ImpactKind, ImpactRow, InspectionRow, PermissionPaths, PolicyImpact,
+};
 pub use lifecycle::IdentityLifecycle;
 #[cfg(feature = "distributed-cache")]
 pub use manifest_cache::ManifestCacheConfig;
@@ -513,7 +517,26 @@ fn eligible_role(
     )
 }
 
+/// Select the same native permission path used by authorization, for
+/// diagnostics only. The combined path retains fail-closed catalog checks.
+#[derive(Clone, Copy)]
+enum PermissionPath {
+    All,
+    Catalog,
+    Direct,
+    Role,
+    Relationship,
+    Grant,
+}
+
 fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck) -> Condition {
+    permission_path(connection, check, PermissionPath::All)
+}
+fn permission_path(
+    connection: &db::AnyConnection,
+    check: &PermissionCheck,
+    path: PermissionPath,
+) -> Condition {
     let boundary_key = check.boundary_key.as_str();
     let principal_key = check.principal_key.as_str();
     let resource_key = check.resource_key;
@@ -532,16 +555,31 @@ fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck)
         .filter(col("authority_permissions.boundary_key").eq(boundary_key))
         .filter(col("authority_permissions.resource_key").eq(resource_key))
         .filter(col("authority_permissions.permission_key").eq(permission_key));
+    if matches!(path, PermissionPath::Catalog) {
+        return db::exists(permission);
+    }
+    let never = || db::expr(false).into();
     match check.effect {
         PermissionEffect::Deny => {
-            let mut denied =
+            let direct_deny =
                 db::exists(direct.filter(col("authority_principal_permissions.effect").eq(2_i16)));
-            if check.grants {
-                denied |= grant_condition(connection, check);
+            let grant_deny = if check.grants {
+                grant_condition(connection, check)
+            } else {
+                never()
+            };
+            match path {
+                PermissionPath::All => {
+                    let mut denied = direct_deny;
+                    if check.grants {
+                        denied |= grant_deny;
+                    }
+                    !db::exists(permission.clone()) | db::exists(permission.filter(denied))
+                }
+                PermissionPath::Direct => db::exists(permission.filter(direct_deny)),
+                PermissionPath::Grant => db::exists(permission.filter(grant_deny)),
+                _ => never(),
             }
-            // Missing provisioned catalog state is not evidence that no
-            // Deny applies. Fail closed even when a static Allow matches.
-            !db::exists(permission.clone()) | db::exists(permission.filter(denied))
         }
         PermissionEffect::Allow => {
             let inherited_role = connection
@@ -586,15 +624,35 @@ fn permission_condition(connection: &db::AnyConnection, check: &PermissionCheck)
                     check,
                 ));
             let direct_allow =
-                direct.filter(col("authority_principal_permissions.effect").eq(1_i16));
-            let mut allow_paths = db::exists(direct_allow) | db::exists(role);
-            if let Some(relation) = check.relationship() {
-                allow_paths |= relationship_condition(connection, &relation);
-            }
-            if check.grants {
-                allow_paths |= grant_condition(connection, check);
-            }
-            db::exists(permission.filter(allow_paths))
+                db::exists(direct.filter(col("authority_principal_permissions.effect").eq(1_i16)));
+            let role_allow = db::exists(role);
+            let relationship_allow = check
+                .relationship()
+                .map(|r| relationship_condition(connection, &r))
+                .unwrap_or_else(never);
+            let grant_allow = if check.grants {
+                grant_condition(connection, check)
+            } else {
+                never()
+            };
+            let condition = match path {
+                PermissionPath::All => {
+                    let mut paths = direct_allow | role_allow;
+                    if check.relation_key.is_some() {
+                        paths |= relationship_allow;
+                    }
+                    if check.grants {
+                        paths |= grant_allow;
+                    }
+                    paths
+                }
+                PermissionPath::Direct => direct_allow,
+                PermissionPath::Role => role_allow,
+                PermissionPath::Relationship => relationship_allow,
+                PermissionPath::Grant => grant_allow,
+                PermissionPath::Catalog => never(),
+            };
+            db::exists(permission.filter(condition))
         }
     }
 }

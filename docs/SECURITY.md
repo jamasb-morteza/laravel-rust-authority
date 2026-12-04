@@ -220,3 +220,14 @@ snapshots; protected mutations remain transaction-bound. Durable
 outbox lease/checkpoint is at-least-once and not a security dependency.
 No exactly-once, stale-primary failover or timing/load guarantee.
 See DISTRIBUTED-CONSISTENCY.md.
+
+
+Authoritative diagnostic inspection and simulation are trusted operator
+APIs, not request-facing authorization grants. They expose denial
+reasons and permission path evidence only for exact in-boundary native
+resources and live context/current release; dynamic object isolation
+is mandatory. Reports can disclose denied-resource existence and
+security policy details, so host must separately authorize and audit
+the caller, never return them as public denials. Candidate rule impact
+is same-fact only, not a publication preview or mutation proof.
+See AUTHORIZATION-INSPECTOR.md.

@@ -270,3 +270,17 @@ consumer contention, real cache/writer stop and restart.
 Correctness checked per operation, no brittle timing assertions.
 DISTRIBUTED-BENCHMARK.md records one measured baseline, resource
 sampling limitations and remaining release-scale tests.
+
+
+## Authoritative inspector and simulation
+
+Real PostgreSQL: exact native row decision equivalence, static
+explicit Deny/required constraints/no Allow/NULL attributes, absent
+permission catalog, inherited role/direct Deny, direct and userset
+relationships, overlapping object Allow/Deny grants, UUID IDs,
+other tenant/object and missing rows, expired/unverified context and
+stale release. Current/proposed rule simulation compares bounded
+population, conflict and impact counts without changing access;
+dynamic candidate object/permission-map mismatch rejected.
+Reports contain no raw domain data. Host inspector access control
+and audit workflow remain explicit future work.
