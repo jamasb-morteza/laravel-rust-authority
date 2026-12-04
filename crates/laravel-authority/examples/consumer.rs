@@ -72,6 +72,13 @@ impl Resource for Document {
     ];
 }
 
+#[cfg(feature = "laravel")]
+struct ViewDocument;
+#[cfg(feature = "laravel")]
+impl AbilityMarker<Document> for ViewDocument {
+    const ABILITY: Ability = Ability::View;
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = BoundaryConfig::new("example", "primary", BoundaryMode::Standalone)?;
     let registry = IdentityRegistry::new(
@@ -157,6 +164,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // App-owned connection name. Host registers the native provider, runs
         // migrations on this connection, provisions the boundary and catalog.
         let authority = Authority::new(registry, "postgres").map_err(|e| format!("{e:?}"))?;
+        let _proof_policy = AuthorizedPolicy::<Document, ViewDocument>::new(
+            authority
+                .policy(1, Ability::View, rules.clone(), 64)
+                .map_err(|e| format!("{e:?}"))?,
+            vec![
+                FieldRule::new(
+                    locked,
+                    vec![Rule::allow(Ability::View, TypedExpr::always())],
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            ],
+        )
+        .map_err(|e| format!("{e:?}"))?;
         let _provider = AuthorityServiceProvider::new(authority.clone());
         let catalog = PermissionCatalog::<Document>::new(vec![
             Permission::new(Ability::View, "documents.view")

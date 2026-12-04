@@ -152,6 +152,18 @@ assignment and graph changes are transactionally checked. Bootstrap and
 other trusted mutation stores are not request-facing administration APIs.
 See docs/ADMINISTRATION.md for modes, approval requirements and limitations.
 
+## Authorized resource service types
+
+Define a resource-specific AbilityMarker, construct an AuthorizedPolicy
+from a versioned row policy and independent field rules, then run a trusted
+read-only service that requires Authorized<'_, '_, R, Marker>. The opaque
+proof is bound to the exact writer transaction, verified principal/boundary,
+resource, ability, release and revision. It cannot be constructed, cloned or
+returned by the caller. Reads revalidate row and field authorization at
+statement time; supported revocation writers serialize with shared scope
+locks. No raw model, arbitrary write or detached credential. See
+[AUTHORIZED-RESOURCE-TYPES.md](docs/AUTHORIZED-RESOURCE-TYPES.md).
+
 ## Bounded delegation and protected fact changes
 
 Permission::with_delegation opts an ability into finite direct Allow grant

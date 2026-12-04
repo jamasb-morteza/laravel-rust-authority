@@ -66,3 +66,7 @@
   static field permission catalogs and atomic independently guarded writes.
 - Published dynamic field read/write rules, logical projections and
   protected typed logical patches.
+
+- Ability-specific transaction-branded Authorized resource service scopes
+  with higher-ranked callback, shared writer locks, live row/field checks,
+  expiry and revocation serialization; no detached proof or raw transaction.

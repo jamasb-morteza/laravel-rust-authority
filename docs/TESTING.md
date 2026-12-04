@@ -183,3 +183,15 @@ wrong value type, boundary and object isolation, discriminator-changing
 trigger rollback and stale published policy rejection. Existing suite
 also exercises native typed field reads, state transitions and SoD.
 Dedicated projection performance and inference testing remain pending.
+
+## Authorized resource service proofs
+
+Compile-fail: wrong ability/resource marker, private constructor, clone
+and proof returned from higher-ranked callback. Consumer facade example
+constructs the typed policy. PostgreSQL: exact authorized and denied/missing
+rows, field Deny/unconfigured/wrong type/duplicate configuration, rejected
+actor, stale policy version, statement-time grant expiry while in service,
+revision remains unchanged for non-mutating reads, concurrent revocation
+blocked by the shared scope then denied on next acquisition, UUID tenant
+and standalone UUID with authorized NULL. Initial service/read slice;
+optimistic domain version, mutation-specific proofs and load gates remain.

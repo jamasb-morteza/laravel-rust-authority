@@ -164,3 +164,13 @@ logical names and retain boundary, release and discriminator checks.
 Hosts must prevent alternate unguarded write/serialization paths,
 trigger side effects on unrequested fields and inference through policy
 visibility. See FIELD-AUTHORIZATION.md.
+
+Transaction-branded Authorized service scopes (AUTH-F09) bind an exact
+resource, ability marker, verified actor, boundary, release and revision
+to a private non-cloneable borrow. They use shared revision and resource
+locks with statement-time predicate/field checks and final row revalidation.
+No raw builder or transaction accessor, detached proof or generic writes.
+Only trusted read-only callbacks are supported; no irreversible effects or
+competing authorization writes within the scope. Revocation writers
+serialize under the existing boundary lock; grant/context expiry remains
+live. See AUTHORIZED-RESOURCE-TYPES.md for full contract and limits.

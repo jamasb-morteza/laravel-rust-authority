@@ -802,6 +802,43 @@ async fn uuid_equivalence() -> laravel::Result<()> {
             .await?,
         expected[2..]
     );
+    struct ViewDeal;
+    impl authority_laravel::AbilityMarker<UuidDeal> for ViewDeal {
+        const ABILITY: Ability = Ability::View;
+    }
+    let proof = authority_laravel::AuthorizedPolicy::<UuidDeal, ViewDeal>::new(
+        uuid_authority().policy(1, Ability::View, deal_rules(), 4)?,
+        vec![authority_laravel::FieldRule::new(
+            AMOUNT,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+        )?],
+    )?;
+    assert_eq!(
+        proof
+            .run(
+                &context,
+                ResourceId::new(expected[0]),
+                async |_, _| Ok(true),
+                async |mut access| access.read(AMOUNT).await
+            )
+            .await?,
+        Some(15)
+    );
+    let denied = (1..=idx)
+        .map(Uuid::from_u128)
+        .find(|id| !expected.contains(id))
+        .unwrap();
+    assert!(
+        proof
+            .run(
+                &context,
+                ResourceId::new(denied),
+                async |_, _| Ok(true),
+                async |_| -> laravel::Result<()> { panic!("denied UUID proof entered service") }
+            )
+            .await
+            .is_err()
+    );
     uuid_authority()
         .revisions()
         .mutate(boundary(tenant), async |_| Ok(()))
@@ -2413,6 +2450,246 @@ async fn rbac_equivalence() -> laravel::Result<()> {
         "UUID RBAC revocation must fence an old scope"
     );
     assert_eq!(uuid_policy.query(&uuid_context).await?.count().await?, 0);
+    Ok(())
+}
+
+// Public seam: an ability-branded service cannot run without a live,
+// transaction-scoped and independently field-guarded authorization.
+struct ViewFile;
+struct UpdateFile;
+impl authority_laravel::AbilityMarker<File> for ViewFile {
+    const ABILITY: Ability = Ability::View;
+}
+impl authority_laravel::AbilityMarker<File> for UpdateFile {
+    const ABILITY: Ability = Ability::Update;
+}
+
+async fn proof_equivalence() -> laravel::Result<()> {
+    use authority_laravel::{Authorized, AuthorizedPolicy, FieldRule};
+    let authority = bigint_authority();
+    let b = boundary(1_i64);
+    let ctx = verified_context(b, principal(b, 7_i64)).await?;
+    let owner = TypedField::<File, i64>::new("owner_id");
+    let locked = TypedField::<File, bool>::new("locked");
+    let policy = || authority.policy(2, Ability::View, rules(), 4);
+    assert!(AuthorizedPolicy::<File, UpdateFile>::new(policy()?, vec![]).is_err());
+    assert!(
+        AuthorizedPolicy::<File, ViewFile>::new(
+            policy()?,
+            vec![
+                FieldRule::new(owner, vec![])?,
+                FieldRule::new(owner, vec![])?
+            ]
+        )
+        .is_err()
+    );
+    let proof = AuthorizedPolicy::<File, ViewFile>::new(
+        policy()?,
+        vec![
+            FieldRule::new(owner, vec![Rule::allow(Ability::View, TypedExpr::always())])?,
+            FieldRule::new(locked, vec![])?,
+        ],
+    )?;
+    let verify = async |_: &mut db::AnyTransaction<'_>, _: &AuthorizationContext| Ok(true);
+    async fn sensitive_service(
+        mut access: Authorized<'_, '_, File, ViewFile>,
+    ) -> laravel::Result<i64> {
+        assert_eq!(access.id().value(), 8);
+        assert_eq!(access.context().principal().id(), SecurityId::BigInt(7));
+        assert_eq!(access.policy_version(), 2);
+        assert!(access.revision() > 0);
+        access.revalidate().await?;
+        assert!(
+            access
+                .read(TypedField::<File, bool>::new("locked"))
+                .await
+                .is_err()
+        );
+        assert!(
+            access
+                .read(TypedField::<File, i64>::new("tenant_id"))
+                .await
+                .is_err()
+        );
+        assert!(
+            access
+                .read(TypedField::<File, bool>::new("owner_id"))
+                .await
+                .is_err()
+        );
+        Ok(access
+            .read(TypedField::<File, i64>::new("owner_id"))
+            .await?
+            .unwrap())
+    }
+    assert_eq!(
+        proof
+            .run(&ctx, ResourceId::new(8), verify, sensitive_service)
+            .await?,
+        7
+    );
+    for id in [1, 2, 3, 9999] {
+        assert!(
+            proof
+                .run(
+                    &ctx,
+                    ResourceId::new(id),
+                    verify,
+                    async |_| -> laravel::Result<()> { panic!("unauthorized service invoked") }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        proof
+            .run(
+                &ctx,
+                ResourceId::new(8),
+                async |_, _| Ok(false),
+                async |_| -> laravel::Result<()> { panic!("unverified service invoked") }
+            )
+            .await
+            .is_err()
+    );
+    // Grant-backed proof must revalidate at use and before returning,
+    // including expiry during a service await.
+    let actor = principal(b, 99881_i64);
+    let actor_ctx = verified_context(b, actor).await?;
+    let cat = PermissionCatalog::<File>::new(vec![
+        Permission::new(Ability::View, "files.proof").with_grants(),
+    ])
+    .unwrap();
+    authority.rbac(cat.clone()).provision(b).await?;
+    let grants = authority.grants(cat.clone());
+    let mapped = AuthorizedPolicy::<File, ViewFile>::new(
+        authority.policy_with_permissions(2, Ability::View, rules(), cat, 4)?,
+        vec![FieldRule::new(
+            owner,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+        )?],
+    )?;
+    let expiry = db::default_connection()?
+        .query("SELECT statement_timestamp()+interval '2 seconds'")
+        .scalar::<laravel::time::Timestamp>()
+        .await?
+        .unwrap();
+    let grant = grants
+        .issue(
+            b,
+            ResourceId::new(8),
+            Ability::View,
+            RelationshipSubject::principal(actor),
+            GrantTerms {
+                expires_at: Some(expiry),
+                ..GrantTerms::allow()
+            },
+        )
+        .await?;
+    let entered = std::cell::Cell::new(false);
+    assert!(
+        mapped
+            .run(
+                &actor_ctx,
+                ResourceId::new(8),
+                verify,
+                async |mut access| {
+                    assert_eq!(access.read(owner).await?, Some(7));
+                    entered.set(true);
+                    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+                    assert!(access.revalidate().await.is_err());
+                    assert!(access.read(owner).await.is_err());
+                    Ok(())
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        entered.get(),
+        "expiry test must actually enter the authorized service"
+    );
+    grants.revoke(b, grant).await?;
+    // A concurrent fact writer must wait for the shared boundary lock.
+    // Once committed, the same principal cannot obtain another proof.
+    let grant = grants
+        .issue(
+            b,
+            ResourceId::new(8),
+            Ability::View,
+            RelationshipSubject::principal(actor),
+            GrantTerms::allow(),
+        )
+        .await?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (service, writer) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            mapped.run(
+                &actor_ctx,
+                ResourceId::new(8),
+                verify,
+                async |mut access| {
+                    ready_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    assert_eq!(access.read(owner).await?, Some(7));
+                    Ok(())
+                }
+            ),
+            async {
+                ready_rx.await.unwrap();
+                let mut revoke = Box::pin(grants.revoke(b, grant));
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(200), &mut revoke)
+                        .await
+                        .is_err()
+                );
+                release_tx.send(()).unwrap();
+                revoke.await
+            }
+        )
+    })
+    .await
+    .expect("proof/revocation lock test must finish");
+    service?;
+    writer?;
+    assert!(
+        mapped
+            .run(
+                &actor_ctx,
+                ResourceId::new(8),
+                verify,
+                async |_| -> laravel::Result<()> { panic!("revoked proof entered service") }
+            )
+            .await
+            .is_err()
+    );
+    // Non-mutating proof operations do not invalidate existing read scopes.
+    let previous = authority
+        .policy(2, Ability::View, rules(), 4)?
+        .query(&ctx)
+        .await?;
+    proof
+        .run(&ctx, ResourceId::new(8), verify, async |mut access| {
+            access.revalidate().await
+        })
+        .await?;
+    assert!(previous.contains(ResourceId::new(8)).await?);
+    let stale = AuthorizedPolicy::<File, ViewFile>::new(
+        authority.policy(1, Ability::View, rules(), 4)?,
+        vec![],
+    )?;
+    assert!(
+        stale
+            .run(
+                &ctx,
+                ResourceId::new(8),
+                verify,
+                async |_| -> laravel::Result<()> { panic!("stale policy entered service") }
+            )
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -5552,6 +5829,37 @@ async fn standalone_scopes_and_targets() -> laravel::Result<()> {
     .await?;
     let actor = principal(b, Uuid::from_u128(3456));
     let ctx = verified_context(b, actor).await?;
+    struct ViewAssignment;
+    impl authority_laravel::AbilityMarker<StandaloneAssignment> for ViewAssignment {
+        const ABILITY: Ability = Ability::View;
+    }
+    let scoped = authority_laravel::AuthorizedPolicy::<StandaloneAssignment, ViewAssignment>::new(
+        authority.policy(
+            1,
+            Ability::View,
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+            4,
+        )?,
+        vec![authority_laravel::FieldRule::new(
+            TypedField::<StandaloneAssignment, Uuid>::new("assignee_uuid"),
+            vec![Rule::allow(Ability::View, TypedExpr::always())],
+        )?],
+    )?;
+    assert_eq!(
+        scoped
+            .run(
+                &ctx,
+                ResourceId::new(id),
+                async |_, _| Ok(true),
+                async |mut access| access
+                    .read(TypedField::<StandaloneAssignment, Uuid>::new(
+                        "assignee_uuid"
+                    ))
+                    .await
+            )
+            .await?,
+        None
+    );
     let rel = authority.relationships();
     let team = resource::<StandaloneTeam>(b, ResourceId::new(1));
     rel.grant(b, RelationshipSubject::principal(actor), "member", team)
@@ -5979,6 +6287,7 @@ async fn postgres_single_checks_match_row_scope() -> laravel::Result<()> {
         assert_eq!(fresh.count().await?, 0);
         let next = VersionedPolicy::<File>::new(bigint_authority(), 2, Ability::View, rules(), 2)?;
         assert_eq!(next.query(&context).await?.ids_after(None, 100).await?, vec![8]);
+        Box::pin(proof_equivalence()).await?;
         Box::pin(mutation_and_scope_equivalence()).await?;
         Box::pin(workflow_transition_equivalence()).await?;
         Box::pin(tenant_local_ids_mutation_and_fields()).await?;

@@ -30,9 +30,9 @@ release; never reset a host database automatically.
 | A | Four-crate workspace, native Laravel 0.1.5 source audit, ADRs, semantics | Full dependency/license/security audit, version matrix |
 | B | Typed native IDs, polymorphic identities, registry, direct context, static AST/validation/normalization and fail-closed boundaries | Host-verified time-limited actor context, lifecycle enrollment/rotation/suspension/retirement implemented; richer subject/context attributes and represented actors pending |
 | C | Configured Authority, named native connection, provider/container, migrations, native async policy and PostgreSQL test app | Full host integration, auth resolver adapters, console UX |
-| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing and single-field reads | Search, aggregates, multi-field and ability projections |
+| D | Shared IR/SQL, point checks, restricted row IDs, count, keyset, bounded batch checks (D07), AND-only scope narrowing, independent single/multi-field projections | Inference-safe search/aggregates, richer masking and ability projections |
 | E | RBAC, direct allow/deny, immutable entity-type role restrictions, bounded DAGs, static ABAC, ReBAC and expiring/revocable GBAC in standalone and tenant modes; static role exclusions, independent role approval, transactional record-level action SoD and bounded grant delegation | Rich policy expressions, declarative relation schema, advanced delegation E08, general cardinality/workflow-instance SoD E10 |
-| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, field permission catalogs, advanced cross-record/nullable transitions and typestate, broader administration |
+| F | Standalone/optional shared-DB tenant mapping, typed resource/identity, revisioned entity removal, separate field read rules, typed single-row updates with postconditions and root-transaction revalidation, guarded role and fact administration, runtime logical schemas on trusted typed backing resources, independent static/dynamic field rules, typed transaction-scoped read/service proofs | Arbitrary dynamic storage, dynamic fact migration and guarded administration, advanced organizational/target scopes, dynamic field permission catalogs, cross-record/nullable transitions, protected create/delete/bulk and mutation-specific proofs, broader administration |
 | G | Bounded local immutable-plan cache, full actor/principal identity key, writer revision fences, transactional invalidation | Request memo, distributed cache/outbox/locks/stampede/multi-process recovery |
 | H | Facade, typed DSL and consumer example | Extensions, derive macros, policy parser, diagnostics and commands |
 | I | Internal explanation, monotonic policy version, durable administrative audit and replayable native revision event relay | Inspector/simulation, impact, denial audit/retention, durable consumer checkpoints, queues/scheduler, metrics/UI |
@@ -334,3 +334,25 @@ dynamic schemas and bounded delegation with attenuation and revocation.
 - Next: AUTH-F09 transaction-branded authorized resource types,
   followed by protected create/delete/bulk and dynamic permission
   migration.
+
+## Transaction-branded authorized resources (2026-12-04)
+
+- AUTH-F09: initial read/service proof types AbilityMarker<R>,
+  AuthorizedPolicy<R,M>, opaque Authorized<'scope,'conn,R,M>. Match exact
+  ability at construction; private non-cloneable proof, invariant borrow,
+  fixed higher-ranked callback result, exact verified context, boundary,
+  native resource ID, release and revision. Compile-fail wrong resource/
+  ability, forged, cloned and escaping proof.
+- Shared boundary revision and resource row locks on root named PostgreSQL
+  transaction; revalidate after lock wait, on typed field reads and before
+  returning the service result. Independent configured field policies,
+  no raw transaction or model, no positive decision cache, no revision
+  mutation for a read service. Real PostgreSQL grant expiry, concurrent
+  revoke, standalone/tenant UUID and bigint scenarios.
+- See AUTHORIZED-RESOURCE-TYPES.md and ADR 0021. Trusted read-only service
+  contract; no detached authorization or arbitrary write permit. Optimistic
+  resource-version binding, dynamic manifest proof interface and protected
+  mutation-specific capability types remain open.
+- Next: protected create/delete and bounded bulk operations (AUTH-F07/F09),
+  then dynamic permission fact migration, inference-safe search/aggregation,
+  and distributed consistency.

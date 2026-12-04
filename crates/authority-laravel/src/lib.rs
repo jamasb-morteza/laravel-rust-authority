@@ -12,6 +12,7 @@ use std::marker::PhantomData;
 
 mod administration;
 mod audit;
+mod authorized;
 mod duties;
 #[cfg(feature = "dynamic-policy")]
 mod dynamic;
@@ -25,6 +26,7 @@ mod relationships;
 mod revision;
 pub use administration::{RoleAdminDecision, RoleAdminMode, RoleAdministration, RoleChange};
 pub use audit::{AuditChange, AuditEvent, AuditStore, AuthorizationRevisionChanged};
+pub use authorized::{AbilityMarker, Authorized, AuthorizedPolicy};
 pub use duties::{DutyAction, DutyStore};
 #[cfg(feature = "dynamic-policy")]
 pub use dynamic::{
